@@ -241,7 +241,7 @@ Status LoadGraph(const std::string& json_text, Graph& out);   // 不抛异常，
 
 ```cpp
 TEST(loader_parses_minimal_graph) // 1 个 presentation 节点 + 1 条 auto 边 + declarations 可加载
-TEST(loader_preserves_opaque_content_verbatim) { // content 对象序列化字符串与输入逐字节一致（核心不解析）
+TEST(loader_preserves_opaque_content_semantically) { // content 重新解析后与输入语义相等且键序保持（核心不解析）
 TEST(loader_returns_error_on_malformed_json) { // 非法 JSON 返回 Status::InvalidGraph
 TEST(loader_rejects_duplicate_ids) { // 重复 node.id / edge.id 返回 Status::InvalidGraph（审查重点）
 TEST(loader_decl_index_follows_declaration_order) { // edges/endings 的 decl_index == 数组下标

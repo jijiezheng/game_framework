@@ -127,6 +127,17 @@
 - `decl_index` 取声明顺序（数组下标），用于同 `priority` 时的稳定排序。
 - `declarations` 是符号表：`flags` 列出合法 flag 键，`vars` 给出合法变量键及默认值，`collections` 列出合法集合键。M3 据此拦截"引用未声明键"；`context` 命名空间由运行时写入，不在此声明。
 
+### 5.1.1 剧本 JSON 编码约定（已冻结，剧本作者与加载器必须一致）
+
+- **状态引用**：`{"ns":"flag|var|collection|context","key":"...","default_value":<标量>}`（兼容 `"namespace"` 写法）。
+- **操作数**：常量 `{"is_ref":false,"value":<标量>}`；引用 `{"is_ref":true,"ref":{状态引用}}`（兼容常量键 `"constant"`；只给 `ref` 未写 `is_ref` 时按引用处理）。
+- **比较运算符**：`"eq"|"ne"|"lt"|"le"|"gt"|"ge"`。
+- **效果**：`{"op":"set_flag|set_var|add_var|add_item|remove_item|set_context","key":"...","value":<标量>}`。
+- **条件树**：`{"id":"...","kind":"and|or|not|cmp|contains"}`，其中 `and/or` 用 `"children":[...]`，`not` 用 `"child":{...}`，`cmp` 用 `"left":{状态引用},"op":"eq","right":{操作数}`，`contains` 用 `"collection":{状态引用},"item":{操作数}`。
+- **结局规则**：`{"ending_id":"...","priority":<int>,"guard":{条件树}}`（兼容 `"id"` 写法）。
+- **节点 kind**：`presentation|router|action|terminal`；**边 mode**：`choice|auto`，两者必填且必须是枚举值。
+- **content 透传**：核心不解析 `content`；以字符串保存（语义等价、键序保持），表现层自行解析。
+
 ### 5.2 C++ 侧数据结构（概念约定，字段名以实现为准）
 
 ```text
