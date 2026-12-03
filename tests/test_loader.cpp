@@ -1,6 +1,8 @@
 // test_loader.cpp —— T4 剧本图加载器测试
 #include "test_harness.h"
 #include "core/graph.h"
+#include "core/guard.h"
+#include "core/state.h"
 
 #include <json.hpp>
 
@@ -452,4 +454,35 @@ TEST(loader_missing_optional_fields_default) {
     CHECK(graph.symbols.collections.empty());
     CHECK(graph.symbols.vars.empty());
     CHECK(graph.GuardCount() == 0);
+}
+
+// 使用处没写 default_value 时，必须取 declarations 声明的变量默认值
+const char *kVarDefaultScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_p",
+  "declarations": { "vars": { "affinity": 5 } },
+  "nodes": [
+    { "id": "n_p", "kind": "presentation", "content": { "text": "P" } },
+    { "id": "n_e", "kind": "terminal", "ending_id": "end_p" }
+  ],
+  "edges": [
+    { "id": "e_1", "source_id": "n_p", "target_id": "n_e", "mode": "auto",
+      "guard": { "id": "g_aff", "kind": "cmp",
+                 "left": { "ns": "var", "key": "affinity" }, "op": "eq",
+                 "right": { "is_ref": false, "value": 5 } } }
+  ]
+})json";
+
+// declarations 的变量默认值必须回填到 guard 里的 var 引用（否则空状态下求值恒 false）
+TEST(loader_backfills_var_default_from_declarations) {
+    Graph graph;
+    CHECK(LoadGraph(kVarDefaultScript, graph) == Status::Ok);
+    CHECK(graph.symbols.vars.count("affinity") == 1);
+    CHECK(graph.edges.size() == 1);
+    CHECK(graph.edges[0].guard != nullptr);
+
+    const State empty;
+    bool matched = false;
+    CHECK(EvaluateGuard(graph.edges[0].guard, empty, matched, nullptr) == Status::Ok);
+    CHECK(matched);
 }

@@ -1023,3 +1023,79 @@ TEST(machine_global_fallback_chain) {
     // 全局兜底目标必须被真正进入
     CHECK(FindNodeEntered(collector, "n_global") >= 0);
 }
+
+// ===== 结构性失败的会话恢复语义 =====
+
+// 优先级最高的 auto 边带非法 effect（对数值变量加字符串），消费必定失败
+const char *kBadEffectScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_a",
+  "nodes": [
+    { "id": "n_a", "kind": "presentation", "content": { "text": "A" },
+      "entry_effects": [ { "op": "add_var", "key": "steps", "value": 1 } ] },
+    { "id": "n_end", "kind": "terminal", "ending_id": "end_ok" }
+  ],
+  "edges": [
+    { "id": "e_bad", "source_id": "n_a", "target_id": "n_end", "mode": "auto", "priority": 5,
+      "effects": [ { "op": "add_var", "key": "steps", "value": "不是数字" } ] },
+    { "id": "e_good", "source_id": "n_a", "target_id": "n_end", "mode": "auto", "priority": 0 }
+  ]
+})json";
+
+// 结局规则引用非法命名空间：MatchEndingRule 求值必定失败
+const char *kBadEndingGuardScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_t",
+  "nodes": [
+    { "id": "n_t", "kind": "terminal" }
+  ],
+  "endings": [
+    { "ending_id": "end_x", "priority": 0,
+      "guard": { "id": "g_bad", "kind": "cmp",
+                 "left": { "ns": "bogus", "key": "x" }, "op": "eq",
+                 "right": { "is_ref": false, "value": 1 } } }
+  ]
+})json";
+
+// 边 effects 应用失败后再次推进，不得重放当前节点的 entry_effects（规格 §5.3-4）
+TEST(machine_failed_edge_effect_does_not_replay_entry_effects) {
+    Graph graph;
+    CHECK(LoadGraph(kBadEffectScript, graph) == Status::Ok);
+    DiagnosticBus bus;
+    Session session;
+    InitSession(session, graph, bus);
+
+    StepResult result = StepUntilSuspendOrEnd(session);
+    CHECK(result.kind == StepResult::Kind::NeedAdvance);
+    CHECK(ReadVar(session.state, "steps", 0.0) == 1.0);
+
+    // 消费优先级最高的边时 effects 失败：返回显式错误，状态不变
+    result = SubmitAdvance(session);
+    CHECK(result.kind == StepResult::Kind::Error);
+    CHECK(result.status == Status::TypeMismatch);
+    CHECK(ReadVar(session.state, "steps", 0.0) == 1.0);
+
+    // 再次推进只重新决策，不得把 n_a 再进入一次
+    result = StepUntilSuspendOrEnd(session);
+    CHECK(result.kind == StepResult::Kind::NeedAdvance);
+    CHECK(ReadVar(session.state, "steps", 0.0) == 1.0);
+}
+
+// 结局规则求值失败必须报错，不得把会话标记成已结算
+TEST(machine_terminal_ending_rule_failure_returns_error_not_ended) {
+    Graph graph;
+    CHECK(LoadGraph(kBadEndingGuardScript, graph) == Status::Ok);
+    DiagnosticBus bus;
+    Session session;
+    InitSession(session, graph, bus);
+
+    const StepResult first = StepUntilSuspendOrEnd(session);
+    CHECK(first.kind == StepResult::Kind::Error);
+    CHECK(first.status == Status::InvalidStateRef);
+    CHECK(session.suspend_kind != SuspendKind::Ended);
+
+    // 会话未被砖化：再次推进仍返回同一错误，而不是 InvalidSessionState
+    const StepResult second = StepUntilSuspendOrEnd(session);
+    CHECK(second.kind == StepResult::Kind::Error);
+    CHECK(second.status == Status::InvalidStateRef);
+}

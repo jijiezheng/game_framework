@@ -280,6 +280,29 @@ Status ParseGuardBody(const json &value, Guard &guard, Graph &graph) {
     return Status::UnknownGuardKind;
 }
 
+// 用 declarations 的变量默认值回填 var 引用：声明过的键，使用处不必重复写默认值
+void BackfillVarDefault(const SymbolTable &symbols, StateRef &ref) {
+    if (ref.ns != "var" || ref.default_value.type != Value::Type::Null) {
+        return;
+    }
+    std::map<std::string, Value>::const_iterator it = symbols.vars.find(ref.key);
+    if (it != symbols.vars.end()) {
+        ref.default_value = it->second;
+    }
+}
+
+// 回填一个条件节点自身的引用；children/child 在各自解析时已回填
+void BackfillGuardVarDefaults(const SymbolTable &symbols, Guard &guard) {
+    BackfillVarDefault(symbols, guard.left);
+    BackfillVarDefault(symbols, guard.collection);
+    if (guard.right.is_ref) {
+        BackfillVarDefault(symbols, guard.right.ref);
+    }
+    if (guard.item.is_ref) {
+        BackfillVarDefault(symbols, guard.item.ref);
+    }
+}
+
 // 解析条件树节点；所有权交给图的 Guard 池，返回可长期持有的裸指针
 Status ParseGuard(const json *value, Graph &graph, Guard **out) {
     *out = nullptr;
@@ -302,6 +325,8 @@ Status ParseGuard(const json *value, Graph &graph, Guard **out) {
     if (status != Status::Ok) {
         return status;
     }
+    // declarations 已先于 guard 解析，此处可安全回填变量默认值
+    BackfillGuardVarDefaults(graph.symbols, *guard);
     *out = graph.AdoptGuard(std::move(guard));
     return Status::Ok;
 }

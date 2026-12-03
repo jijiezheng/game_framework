@@ -200,6 +200,21 @@ void WriteCurrentNodeId(Session &session, const std::string &node_id) {
     session.state.context["current_node_id"] = MakeString(node_id);
 }
 
+// 读取已应用过 entry_effects 的节点 id；未记录时返回空串
+std::string ReadEnteredNodeId(const Session &session) {
+    std::map<std::string, Value>::const_iterator it =
+        session.state.context.find("entered_node_id");
+    if (it != session.state.context.end() && it->second.type == Value::Type::String) {
+        return it->second.str;
+    }
+    return std::string();
+}
+
+// 记录已应用 entry_effects 的节点
+void WriteEnteredNodeId(Session &session, const std::string &node_id) {
+    session.state.context["entered_node_id"] = MakeString(node_id);
+}
+
 // 是否处于挂起态
 bool IsSuspended(SuspendKind kind) {
     return kind == SuspendKind::NeedAdvance || kind == SuspendKind::NeedChoice;
@@ -455,18 +470,26 @@ VisitOutcome VisitCurrentNode(Session &session, StepResult &result, std::string 
                                         Status::NodeNotFound);
         return VisitOutcome::Failed;
     }
-    State next;
-    const Status status = ApplyAll(session.state, node->entry_effects, next);
-    if (status != Status::Ok) {
-        result = MakeStructuralFailure(session, node->id, kReasonEffectFailed, status);
-        return VisitOutcome::Failed;
-    }
-    session.state = next;
     // 当前节点写入 context：表现层与存档都以此定位游标
     WriteCurrentNodeId(session, node->id);
-    EmitNodeEntered(session, *node);
+    // entry_effects 每条进入路径只应用一次：结构性失败后重试不得重复应用（规格 §5.3-4）
+    if (ReadEnteredNodeId(session) != node->id) {
+        State next;
+        const Status status = ApplyAll(session.state, node->entry_effects, next);
+        if (status != Status::Ok) {
+            result = MakeStructuralFailure(session, node->id, kReasonEffectFailed, status);
+            return VisitOutcome::Failed;
+        }
+        session.state = next;
+        WriteEnteredNodeId(session, node->id);
+        EmitNodeEntered(session, *node);
+    }
     if (node->kind == "terminal") {
         result = FinishTerminal(session, node->ending_id);
+        // 结局规则求值失败属于结构性失败：不得把会话标记成正常结算
+        if (result.kind == StepResult::Kind::Error) {
+            return VisitOutcome::Failed;
+        }
         return VisitOutcome::Ended;
     }
     if (node->kind == "router" || node->kind == "action") {
@@ -569,7 +592,7 @@ StepResult RunMachine(Session &session, const std::string &pending_reason) {
             return result;
         }
         if (outcome == VisitOutcome::Failed) {
-            session.suspend_kind = SuspendKind::None;
+            // 失败不改变挂起态：会话仍停在当前节点，调用方可重试或改选其它选项
             return result;
         }
         if (outcome == VisitOutcome::Fallback) {
@@ -608,11 +631,12 @@ StepResult SubmitAdvance(Session &session) {
         // 挂起期间没有可用 auto 边：走兜底而不是静默挂死
         return RunMachine(session, "NO_AVAILABLE_AUTO_EDGE_ON_ADVANCE");
     }
-    session.suspend_kind = SuspendKind::None;
+    // 边成功消费后才清挂起态：消费失败时会话必须仍停在原节点，允许重试
     const Status consumed = ConsumeEdge(session, *auto_edges[0]);
     if (consumed != Status::Ok) {
         return MakeError(session, consumed);
     }
+    session.suspend_kind = SuspendKind::None;
     return RunMachine(session, std::string());
 }
 
@@ -637,10 +661,11 @@ StepResult SubmitPlayerChoice(Session &session, const std::string &edge_id) {
     if (!selectable) {
         return MakeError(session, Status::InvalidSessionState);
     }
-    session.suspend_kind = SuspendKind::None;
+    // 边成功消费后才清挂起态：消费失败时会话必须仍停在原节点，允许改选
     const Status consumed = ConsumeEdge(session, *edge);
     if (consumed != Status::Ok) {
         return MakeError(session, consumed);
     }
+    session.suspend_kind = SuspendKind::None;
     return RunMachine(session, std::string());
 }
