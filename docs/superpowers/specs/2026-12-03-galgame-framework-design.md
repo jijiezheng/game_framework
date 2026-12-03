@@ -110,7 +110,7 @@
   "edges": [
     {
       "id": "e_1", "source_id": "n_start", "target_id": "n_next",
-      "mode": "choice | auto", "priority": 0, "decl_index": 0,
+      "mode": "choice", "priority": 0, "decl_index": 0,
       "label": "选项文本（表现层用，核心只校验非空）",
       "locked_hint": "锁定时提示",
       "guard": null, "visibility_guard": null, "effects": []
@@ -127,6 +127,17 @@
 - `decl_index` 取声明顺序（数组下标），用于同 `priority` 时的稳定排序。
 - `declarations` 是符号表：`flags` 列出合法 flag 键，`vars` 给出合法变量键及默认值，`collections` 列出合法集合键。M3 据此拦截"引用未声明键"；`context` 命名空间由运行时写入，不在此声明。
 
+### 5.1.1 剧本 JSON 编码约定（已冻结，剧本作者与加载器必须一致）
+
+- **状态引用**：`{"ns":"flag|var|collection|context","key":"...","default_value":<标量>}`（兼容 `"namespace"` 写法）。
+- **操作数**：常量 `{"is_ref":false,"value":<标量>}`；引用 `{"is_ref":true,"ref":{状态引用}}`（兼容常量键 `"constant"`；只给 `ref` 未写 `is_ref` 时按引用处理）。
+- **比较运算符**：`"eq"|"ne"|"lt"|"le"|"gt"|"ge"`。
+- **效果**：`{"op":"set_flag|set_var|add_var|add_item|remove_item|set_context","key":"...","value":<标量>}`。
+- **条件树**：`{"id":"...","kind":"and|or|not|cmp|contains"}`，其中 `and/or` 用 `"children":[...]`，`not` 用 `"child":{...}`，`cmp` 用 `"left":{状态引用},"op":"eq","right":{操作数}`，`contains` 用 `"collection":{状态引用},"item":{操作数}`。
+- **结局规则**：`{"ending_id":"...","priority":<int>,"guard":{条件树}}`（兼容 `"id"` 写法）。
+- **节点 kind**：`presentation|router|action|terminal`；**边 mode**：`choice|auto`，两者必填且必须是枚举值。
+- **content 透传**：核心不解析 `content`；以字符串保存（语义等价、键序保持），表现层自行解析。
+
 ### 5.2 C++ 侧数据结构（概念约定，字段名以实现为准）
 
 ```text
@@ -134,7 +145,7 @@ StateRef      = { namespace: "flag"|"var"|"collection"|"context", key: String, d
 Effect        = { op: "set_flag"|"set_var"|"add_var"|"add_item"|"remove_item"|"set_context",
                   key: String, value: Value }
 Guard         = { id: String, kind: "and"|"or"|"not"|"cmp"|"contains",
-                  children: List<Guard>, child: Guard,
+                  children: List<Guard 引用>（非拥有指针；C++11 禁止 vector 自嵌入，树由持有者保活且地址稳定）, child: Guard 引用,
                   left: StateRef, right: Operand, op: CompareOp,
                   collection: StateRef, item: Operand }
 Operand       = 常量 Value 或 StateRef
@@ -173,7 +184,7 @@ Status        = Ok | InvalidStateRef | UnsupportedEffect | UnknownGuardKind
 6. 台词粒度：一个 `presentation` 节点 = 一句台词；`content` 不透明透传，核心不解析。
 7. `NeedAdvance` / `NeedChoice` 均为挂起态，挂起期间不得修改 `state`；只有 `SubmitAdvance` / `SubmitPlayerChoice` 能恢复推进。
 8. 回溯快照记录在"边 effects 已应用、目标节点尚未进入"的时点；回溯只重进目标节点一次（应用一次 `entryEffects`），绝不重放更早节点。
-9. 所有不可恢复的结构性失败必须经 `TriggerFallback` 产生诊断事件，禁止静默挂死。
+9. 所有不可恢复的结构性失败必须以显式 `Status` 上报，**并且**产生一条诊断事件（`fallback_or_circuit_break`，携带失败原因）；走兜底链或直接终止均可，但禁止静默挂死。
 
 ---
 
@@ -372,6 +383,9 @@ FUNCTION TriggerFallback(session, node, reason):
     RETURN StepUntilSuspendOrEnd(session)
 
   IF session.graph.global_fallback_target_id IS NOT NULL:
+    // 图级兜底同样要求目标存在，否则兜底链断裂，直接以 system_dead_end 收尾
+    IF session.graph.global_fallback_target_id NOT IN session.graph.nodes:
+      RETURN FinishTerminal(session, ending_override_id = "system_dead_end")
     session.state.context["current_node_id"] = session.graph.global_fallback_target_id
     RETURN StepUntilSuspendOrEnd(session)
 

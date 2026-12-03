@@ -18,7 +18,7 @@
 - 编译标志含 `-fno-exceptions -fno-rtti`（沿用 `Makefile:57`）；禁用 `throw`/`try`/`catch`/`dynamic_cast`/`typeid`。
 - 代码注释全部使用中文；单个函数长度不得超过 50 行（全局 AGENTS.md）。
 - 所有新功能必须有对应单元测试；测试断言必须能因业务规则变化而失败。
-- 剧本图 JSON 版本为 `3.1`；`content` 为不透明对象，核心仅以 `std::string content_raw` 保存与透传。
+- 剧本图 JSON 版本为 `3.1`；`content` 为不透明对象，核心仅以 `std::string content_raw` 保存与透传（语义等价、键序保持，核心不解析）。
 - 出边排序恒为 `(-priority, decl_index)` 升序；`decl_index` 取声明数组下标。
 - 错误只用 `Status` 枚举返回，禁止异常；禁止静默吞错。
 - 诊断订阅者用函数指针 + `void*`，必须 noexcept 语义（无异常可捕获）；重入 emit 深度上限为 8。
@@ -141,7 +141,7 @@ TEST(state_clone_is_deep) { // 对 clone 修改集合不影响原 State
 struct Operand { bool is_ref; Value constant; StateRef ref; };
 enum class CompareOp { Eq, Ne, Lt, Le, Gt, Ge };
 struct Guard { std::string id; std::string kind;  // "and"|"or"|"not"|"cmp"|"contains"
-               std::vector<Guard> children; Guard* child;
+               std::vector<const Guard*> children; Guard* child;  // 均为非拥有指针；树节点由持有者保活且地址稳定（C++11 禁止 vector<Guard> 自嵌入）
                StateRef left; Operand right; CompareOp cmp; StateRef collection; Operand item; };
 Status EvaluateGuard(const Guard* guard, const State& state, bool& out, DiagnosticBus* diag);
 ```
@@ -241,7 +241,7 @@ Status LoadGraph(const std::string& json_text, Graph& out);   // 不抛异常，
 
 ```cpp
 TEST(loader_parses_minimal_graph) // 1 个 presentation 节点 + 1 条 auto 边 + declarations 可加载
-TEST(loader_preserves_opaque_content_verbatim) { // content 对象序列化字符串与输入逐字节一致（核心不解析）
+TEST(loader_preserves_opaque_content_semantically) { // content 重新解析后与输入语义相等且键序保持（核心不解析）
 TEST(loader_returns_error_on_malformed_json) { // 非法 JSON 返回 Status::InvalidGraph
 TEST(loader_rejects_duplicate_ids) { // 重复 node.id / edge.id 返回 Status::InvalidGraph（审查重点）
 TEST(loader_decl_index_follows_declaration_order) { // edges/endings 的 decl_index == 数组下标

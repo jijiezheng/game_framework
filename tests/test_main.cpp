@@ -1,0 +1,29 @@
+// test_main.cpp —— 测试入口：按名称排序后依次执行用例
+#include "test_harness.h"
+#include <algorithm>
+#include <string>
+
+int g_failures = 0;
+
+int main() {
+    std::vector<TestCase> &tests = TestRegistry();
+    std::sort(tests.begin(), tests.end(), [](const TestCase &a, const TestCase &b) {
+        return std::string(a.name) < std::string(b.name);
+    });
+
+    int failed_tests = 0;
+    for (size_t i = 0; i < tests.size(); ++i) {
+        const int before = g_failures;
+        tests[i].fn();
+        if (g_failures > before) {
+            std::printf("[FAIL] %s (%d 处断言失败)\n", tests[i].name, g_failures - before);
+            ++failed_tests;
+        } else {
+            std::printf("[PASS] %s\n", tests[i].name);
+        }
+    }
+
+    std::printf("%d 个测试，%d 个失败，%d 处断言失败\n",
+                static_cast<int>(tests.size()), failed_tests, g_failures);
+    return failed_tests == 0 ? 0 : 1;
+}
