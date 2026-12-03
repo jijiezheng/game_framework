@@ -62,10 +62,12 @@ class RewindRecorder {
 };
 
 // 记录一个回溯快照；step_index 必须是已消费边数（= state.history.size()）
+// 步号与状态对不上时返回 Status::InvalidSessionState，且不改动快照仓库
 // 记录时会丢弃比 step_index 更晚的快照：回溯后的时间线被重写，旧快照已经失效
 Status RecordCheckpoint(RewindStore &store, size_t step_index, const State &state);
 
 // 回溯到指定 step：恢复快照 → 清空挂起态 → 截断历史 → 发出 rewind_applied → 重新推进一次
+// 当前有效回溯步号区间为 [0, session.state.history.size()]：被截断掉的旧未来不再可回溯
 // 目标不存在，或目标步已被历史截断掉（晚于当前历史长度）时返回 Status::RewindTargetNotFound，
 // 此时不修改会话
 Status RewindToStep(Session &session, const RewindStore &store, size_t target_step_index);
@@ -79,7 +81,9 @@ Status RewindToStep(Session &session, const RewindStore &store, size_t target_st
 Status CommitSlotSave(SaveBackend &backend, int slot, const Session &session);
 
 // 读取槽位存档：恢复状态与游标；槽位为空时返回 Status::NodeNotFound
-// 存档内容损坏时返回 Status::InvalidSessionState
+// 存档内容损坏时返回 Status::InvalidSessionState（变量只接受 bool/number/string/null 标量）
+// 存档游标必须存在于 session.graph 的剧本里，否则返回 Status::NodeNotFound
+// 加载失败时 session 保持原样，不会被半途改写
 Status LoadSlotSave(SaveBackend &backend, int slot, Session &session);
 
 // 合并全局数据并持久化：结局、表现层上报的 CG、核心累积的已读节点

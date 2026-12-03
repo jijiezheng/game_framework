@@ -335,62 +335,66 @@ void CheckPlaythrough(const Playthrough &play, const DiagCollector &events,
 
 // ===== 用例 =====
 
-// 端到端通关：同一份剧本按不同初始状态走两条支线，落到两个不同结局
-TEST(integration_full_playthrough_multi_ending) {
-    Graph graph;
-    CHECK(LoadGraph(kIntegrationScript, graph) == Status::Ok);
+// 构造一条线路的预期结果
+Expectation MakeExpectation(const std::string &pick_edge, const std::string &locked_edge,
+                            const std::string &branch_node, const std::string &terminal_node,
+                            const std::string &ending_id) {
+    Expectation expectation;
+    expectation.pick_edge = pick_edge;
+    expectation.locked_edge = locked_edge;
+    expectation.branch_node = branch_node;
+    expectation.terminal_node = terminal_node;
+    expectation.ending_id = ending_id;
+    return expectation;
+}
 
-    // 静态校验器必须对这份剧本零错误
+// 校验剧本：正式剧本零错误，坏剧本必须报错（反向对照）
+void CheckValidatorResult(const Graph &graph) {
     ValidationReport report = ValidateGraph(graph);
     CHECK(!report.HasError());
     CHECK(CountErrors(report) == 0);
-
     // 反向对照：边指向不存在的节点时校验器必须报错，说明零错误断言不是空断言
     Graph broken;
     CHECK(LoadGraph(MakeBrokenScript(), broken) == Status::Ok);
     ValidationReport broken_report = ValidateGraph(broken);
     CHECK(broken_report.HasError());
     CHECK(CountErrors(broken_report) > 0);
+}
 
-    Expectation left_expectation;
-    left_expectation.pick_edge = "e_pick_left";
-    left_expectation.locked_edge = "e_pick_right";
-    left_expectation.branch_node = "n_left_line";
-    left_expectation.terminal_node = "n_end_left";
-    left_expectation.ending_id = "end_left";
+// 在独立诊断总线上跑完一条线路：事件收集在 out_events 中
+void RunIsolatedPlaythrough(const Graph &graph, double affinity, const Expectation &expectation,
+                            Playthrough &out, DiagCollector &out_events) {
+    DiagnosticBus bus;
+    CHECK(bus.Subscribe(CollectDiag, &out_events) == Status::Ok);
+    Session session;
+    InitSession(session, graph, bus);
+    SeedAffinity(session, affinity);
+    RunPlaythrough(session, expectation, out);
+}
 
-    Expectation right_expectation;
-    right_expectation.pick_edge = "e_pick_right";
-    right_expectation.locked_edge = "e_pick_left";
-    right_expectation.branch_node = "n_right_line";
-    right_expectation.terminal_node = "n_end_right";
-    right_expectation.ending_id = "end_right";
+// 端到端通关：同一份剧本按不同初始状态走两条支线，落到两个不同结局
+TEST(integration_full_playthrough_multi_ending) {
+    Graph graph;
+    CHECK(LoadGraph(kIntegrationScript, graph) == Status::Ok);
+    // 静态校验器必须对这份剧本零错误
+    CheckValidatorResult(graph);
+
+    const Expectation left = MakeExpectation("e_pick_left", "e_pick_right", "n_left_line",
+                                             "n_end_left", "end_left");
+    const Expectation right = MakeExpectation("e_pick_right", "e_pick_left", "n_right_line",
+                                              "n_end_right", "end_right");
 
     // 左线：好感度 0，只有"走向左边"解锁
-    {
-        DiagnosticBus bus;
-        DiagCollector events;
-        CHECK(bus.Subscribe(CollectDiag, &events) == Status::Ok);
-        Session session;
-        InitSession(session, graph, bus);
-        SeedAffinity(session, 0.0);
-        Playthrough play;
-        RunPlaythrough(session, left_expectation, play);
-        CheckPlaythrough(play, events, left_expectation);
-    }
+    DiagCollector left_events;
+    Playthrough left_play;
+    RunIsolatedPlaythrough(graph, 0.0, left, left_play, left_events);
+    CheckPlaythrough(left_play, left_events, left);
 
     // 右线：好感度 3，只有"走向右边"解锁
-    {
-        DiagnosticBus bus;
-        DiagCollector events;
-        CHECK(bus.Subscribe(CollectDiag, &events) == Status::Ok);
-        Session session;
-        InitSession(session, graph, bus);
-        SeedAffinity(session, 3.0);
-        Playthrough play;
-        RunPlaythrough(session, right_expectation, play);
-        CheckPlaythrough(play, events, right_expectation);
-    }
+    DiagCollector right_events;
+    Playthrough right_play;
+    RunIsolatedPlaythrough(graph, 3.0, right, right_play, right_events);
+    CheckPlaythrough(right_play, right_events, right);
 }
 
 // 回溯集成：走两步后回溯到第一步，更早节点的入口效果不得重放

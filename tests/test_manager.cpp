@@ -5,6 +5,8 @@
 #include "core/manager.h"
 #include "core/machine.h"
 
+#include <json.hpp>
+
 #include <map>
 #include <set>
 #include <string>
@@ -223,6 +225,45 @@ void InitSession(Session &session, const Graph &graph, DiagnosticBus &diag) {
     session.silent_steps = 0;
     session.max_silent_steps = 64;
     session.suspend_kind = SuspendKind::None;
+}
+
+// 给会话塞入标记状态：用于验证加载失败时会话确实未被改写
+void MarkSessionState(Session &session) {
+    session.state.flags["keep_flag"] = true;
+    session.state.variables["keep_var"] =
+        Value(Value::Type::Number, false, 42.0, std::string());
+    session.state.context["keep_marker"] = Value(Value::Type::String, false, 0.0, "keep");
+}
+
+// 读取状态中的标记；缺失视为 false
+bool ReadFlag(const State &state, const std::string &key) {
+    std::map<std::string, bool>::const_iterator it = state.flags.find(key);
+    return it != state.flags.end() && it->second;
+}
+
+// 变量是否存在且为指定类型
+bool HasVarOfType(const State &state, const std::string &key, Value::Type type) {
+    std::map<std::string, Value>::const_iterator it = state.variables.find(key);
+    return it != state.variables.end() && it->second.type == type;
+}
+
+// ===== 存档文本工具 =====
+
+// 读出后端里的存档文本
+std::string ReadStoredText(MemorySaveBackend &backend, const std::string &key) {
+    std::string text;
+    backend.Load(key, text);
+    return text;
+}
+
+// 解析存档文本：解析失败时返回 discarded 值
+nlohmann::ordered_json ParseJsonText(const std::string &text) {
+    return nlohmann::ordered_json::parse(text, nullptr, false);
+}
+
+// 存档文本转回字符串
+std::string DumpJsonText(const nlohmann::ordered_json &doc) {
+    return doc.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
 }
 
 // ===== 剧本夹具 =====
@@ -561,4 +602,196 @@ TEST(manager_rewind_emits_diagnostic) {
     CHECK(index >= 0);
     CHECK(PayloadNumber(collector, index, "target_step_index", -1.0) == 1.0);
     CHECK(PayloadString(collector, index, "restored_node_id") == "n2");
+}
+
+// 回溯到终点前一步：目标节点是 terminal，应当直接结算结局
+TEST(manager_rewind_to_terminal_step_ends_with_ending_id) {
+    Graph graph;
+    CHECK(LoadGraph(kRewindScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    DiagCollector collector;
+    CHECK(bus.Subscribe(CollectDiag, &collector) == Status::Ok);
+
+    RewindStore store;
+    RewindRecorder recorder;
+    Session session;
+    InitSession(session, graph, bus);
+    CHECK(recorder.Attach(session, store) == Status::Ok);
+
+    StepResult result = StepUntilSuspendOrEnd(session);
+    CHECK(result.kind == StepResult::Kind::NeedAdvance);
+    result = SubmitAdvance(session);
+    CHECK(result.kind == StepResult::Kind::NeedAdvance);
+    result = SubmitAdvance(session);
+    CHECK(result.kind == StepResult::Kind::NeedAdvance);
+    result = SubmitAdvance(session);
+    CHECK(result.kind == StepResult::Kind::Ended);
+    CHECK(result.ending_id == "end_demo");
+    // 第三步的快照记录在进入终点之前
+    CHECK(store.snapshots.count(3) == 1);
+
+    // 回溯到终点前一步：目标节点是 terminal，直接结算结局
+    StepResult rewind_result;
+    CHECK(RewindToStep(session, store, 3, rewind_result) == Status::Ok);
+    CHECK(rewind_result.kind == StepResult::Kind::Ended);
+    CHECK(rewind_result.ending_id == "end_demo");
+    CHECK(rewind_result.node_id == "n_end");
+}
+
+// 存档文本不是 JSON：必须报错，且不得改写会话
+TEST(manager_load_corrupt_non_json_slot_returns_error) {
+    Graph graph;
+    CHECK(LoadGraph(kRewindScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    Session session;
+    InitSession(session, graph, bus);
+    MarkSessionState(session);
+    const State before = session.state;
+
+    MemorySaveBackend backend;
+    backend.Save("slot_1", "this is not a save file at all");
+
+    CHECK(LoadSlotSave(backend, 1, session) == Status::InvalidSessionState);
+    // 会话不得被改写
+    CHECK(SameState(session.state, before));
+    CHECK(ReadFlag(session.state, "keep_flag") == true);
+}
+
+// 存档格式标记不符或缺 state 字段：必须报错，且不得改写会话
+TEST(manager_load_corrupt_format_or_state_returns_error) {
+    Graph graph;
+    CHECK(LoadGraph(kRewindScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    Session session;
+    InitSession(session, graph, bus);
+    MarkSessionState(session);
+    const State before = session.state;
+
+    MemorySaveBackend backend;
+    CHECK(CommitSlotSave(backend, 1, session) == Status::Ok);
+
+    // 格式标记不符
+    nlohmann::ordered_json doc = ParseJsonText(ReadStoredText(backend, "slot_1"));
+    doc["format"] = "not-a-valid-format";
+    backend.Save("slot_1", DumpJsonText(doc));
+    CHECK(LoadSlotSave(backend, 1, session) == Status::InvalidSessionState);
+    CHECK(SameState(session.state, before));
+
+    // 缺 state 字段
+    CHECK(CommitSlotSave(backend, 1, session) == Status::Ok);
+    doc = ParseJsonText(ReadStoredText(backend, "slot_1"));
+    doc.erase("state");
+    backend.Save("slot_1", DumpJsonText(doc));
+    CHECK(LoadSlotSave(backend, 1, session) == Status::InvalidSessionState);
+    CHECK(SameState(session.state, before));
+}
+
+// 变量或 context 里出现对象、数组等非标量形状：必须报错，且不得改写会话
+TEST(manager_load_corrupt_variable_shape_returns_error) {
+    Graph graph;
+    CHECK(LoadGraph(kRewindScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    Session session;
+    InitSession(session, graph, bus);
+    MarkSessionState(session);
+    const State before = session.state;
+
+    MemorySaveBackend backend;
+    CHECK(CommitSlotSave(backend, 1, session) == Status::Ok);
+
+    // 变量是对象
+    nlohmann::ordered_json doc = ParseJsonText(ReadStoredText(backend, "slot_1"));
+    doc["state"]["variables"]["broken"] = nlohmann::ordered_json::object();
+    backend.Save("slot_1", DumpJsonText(doc));
+    CHECK(LoadSlotSave(backend, 1, session) == Status::InvalidSessionState);
+    CHECK(SameState(session.state, before));
+
+    // 变量是数组
+    CHECK(CommitSlotSave(backend, 1, session) == Status::Ok);
+    doc = ParseJsonText(ReadStoredText(backend, "slot_1"));
+    doc["state"]["variables"]["broken"] = nlohmann::ordered_json::array();
+    backend.Save("slot_1", DumpJsonText(doc));
+    CHECK(LoadSlotSave(backend, 1, session) == Status::InvalidSessionState);
+    CHECK(SameState(session.state, before));
+
+    // context 里是对象
+    CHECK(CommitSlotSave(backend, 1, session) == Status::Ok);
+    doc = ParseJsonText(ReadStoredText(backend, "slot_1"));
+    doc["state"]["context"]["broken"] = nlohmann::ordered_json::object();
+    backend.Save("slot_1", DumpJsonText(doc));
+    CHECK(LoadSlotSave(backend, 1, session) == Status::InvalidSessionState);
+    CHECK(SameState(session.state, before));
+}
+
+// 变量为 null 是合法标量：加载必须成功，且还原成 Null 类型
+TEST(manager_load_null_variable_is_valid) {
+    Graph graph;
+    CHECK(LoadGraph(kRewindScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    Session session;
+    InitSession(session, graph, bus);
+
+    MemorySaveBackend backend;
+    CHECK(CommitSlotSave(backend, 1, session) == Status::Ok);
+    nlohmann::ordered_json doc = ParseJsonText(ReadStoredText(backend, "slot_1"));
+    doc["state"]["variables"]["empty_var"] = nullptr;
+    backend.Save("slot_1", DumpJsonText(doc));
+
+    CHECK(LoadSlotSave(backend, 1, session) == Status::Ok);
+    // null 是合法值：被还原成 Null 类型标量，而不是报错
+    CHECK(HasVarOfType(session.state, "empty_var", Value::Type::Null));
+}
+
+// 快照步号与状态历史长度不符：必须报错，且不得改写快照仓库
+TEST(manager_record_checkpoint_rejects_mismatched_step_index) {
+    RewindStore store;
+    State state;
+    HistoryEntry entry;
+    entry.edge_id = "e1";
+    entry.to_node_id = "n2";
+    state.history.push_back(entry);
+
+    // 步号等于已消费边数：合法
+    CHECK(RecordCheckpoint(store, 1, state) == Status::Ok);
+    CHECK(store.snapshots.size() == 1);
+    CHECK(store.snapshots.count(1) == 1);
+
+    // 步号偏大：必须报错，仓库不得被改写
+    CHECK(RecordCheckpoint(store, 5, state) == Status::InvalidSessionState);
+    CHECK(store.snapshots.size() == 1);
+    CHECK(store.snapshots.count(1) == 1);
+    CHECK(store.snapshots.count(5) == 0);
+
+    // 步号偏小：同样必须报错
+    CHECK(RecordCheckpoint(store, 0, state) == Status::InvalidSessionState);
+    CHECK(store.snapshots.size() == 1);
+    CHECK(store.snapshots.count(0) == 0);
+}
+
+// 存档游标指向图中不存在的节点：加载必须报错，且不得改写会话
+TEST(manager_load_slot_with_unknown_cursor_node_returns_error) {
+    Graph graph;
+    CHECK(LoadGraph(kRewindScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    Session session;
+    InitSession(session, graph, bus);
+    MarkSessionState(session);
+    const State before = session.state;
+
+    MemorySaveBackend backend;
+    CHECK(CommitSlotSave(backend, 1, session) == Status::Ok);
+    nlohmann::ordered_json doc = ParseJsonText(ReadStoredText(backend, "slot_1"));
+    doc["state"]["context"]["current_node_id"] = "n_not_in_graph";
+    backend.Save("slot_1", DumpJsonText(doc));
+
+    CHECK(LoadSlotSave(backend, 1, session) == Status::NodeNotFound);
+    // 会话不得被改写
+    CHECK(SameState(session.state, before));
+    CHECK(ReadFlag(session.state, "keep_flag") == true);
 }

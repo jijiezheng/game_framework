@@ -56,18 +56,26 @@ json ValueToJson(const Value &value) {
     return json();
 }
 
-// JSON 值转标量：按 JSON 节点的实际类型还原
-Value JsonToValue(const json &node) {
+// JSON 值转标量：只接受 bool/number/string/null 四种标量形状
+// null 是合法标量；对象、数组等其它形状属于损坏存档，返回 Status::InvalidSessionState
+Status JsonToValue(const json &node, Value &out) {
+    if (node.is_null()) {
+        out = Value(Value::Type::Null, false, 0.0, std::string());
+        return Status::Ok;
+    }
     if (node.is_boolean()) {
-        return Value(Value::Type::Bool, node.get<bool>(), 0.0, std::string());
+        out = Value(Value::Type::Bool, node.get<bool>(), 0.0, std::string());
+        return Status::Ok;
     }
     if (node.is_number()) {
-        return Value(Value::Type::Number, false, node.get<double>(), std::string());
+        out = Value(Value::Type::Number, false, node.get<double>(), std::string());
+        return Status::Ok;
     }
     if (node.is_string()) {
-        return Value(Value::Type::String, false, 0.0, node.get<std::string>());
+        out = Value(Value::Type::String, false, 0.0, node.get<std::string>());
+        return Status::Ok;
     }
-    return Value(Value::Type::Null, false, 0.0, std::string());
+    return Status::InvalidSessionState;
 }
 
 // ===== 状态序列化 =====
@@ -145,15 +153,22 @@ Status FlagsFromJson(const json &doc, std::map<std::string, bool> &out) {
     return Status::Ok;
 }
 
-// 标量字典还原
+// 标量字典还原：每个值必须是 bool/number/string/null 标量，形状非法一律报错
+// 失败时 out 保持不变
 Status ValuesFromJson(const json &doc, std::map<std::string, Value> &out) {
     if (!doc.is_object()) {
         return Status::InvalidSessionState;
     }
-    out.clear();
+    std::map<std::string, Value> next;
     for (json::const_iterator it = doc.begin(); it != doc.end(); ++it) {
-        out[it.key()] = JsonToValue(it.value());
+        Value value;
+        const Status status = JsonToValue(it.value(), value);
+        if (status != Status::Ok) {
+            return status;
+        }
+        next[it.key()] = value;
     }
+    out = next;
     return Status::Ok;
 }
 
@@ -356,6 +371,23 @@ std::string ReadCursor(const State &state) {
     return it->second.str;
 }
 
+// 校验存档游标：当前节点必须存在于会话的剧本图里
+// 会话未绑定剧本图时无法校验，返回 Status::InvalidGraph
+Status ValidateCursorNode(const Session &session, const State &state) {
+    if (session.graph == nullptr) {
+        return Status::InvalidGraph;
+    }
+    const std::string node_id = ReadCursor(state);
+    // 空游标表示尚未进入任何节点，由图入口节点接管
+    if (node_id.empty()) {
+        return Status::Ok;
+    }
+    if (session.graph->nodes.find(node_id) == session.graph->nodes.end()) {
+        return Status::NodeNotFound;
+    }
+    return Status::Ok;
+}
+
 // 发出回溯事件：负载带目标步号与恢复后的节点
 void EmitRewindApplied(const Session &session, size_t target_step_index) {
     if (session.diag == nullptr) {
@@ -426,6 +458,10 @@ void RewindRecorder::OnDiagnostic(const DiagnosticEvent &event, void *ctx) {
 // ===== 回溯 =====
 
 Status RecordCheckpoint(RewindStore &store, size_t step_index, const State &state) {
+    // 步号必须等于已消费边数，否则快照与状态对不上
+    if (step_index != state.history.size()) {
+        return Status::InvalidSessionState;
+    }
     // 时间线被重写：比当前步更晚的快照已经失效，必须丢弃
     std::map<size_t, State>::iterator it = store.snapshots.begin();
     while (it != store.snapshots.end()) {
@@ -518,6 +554,11 @@ Status LoadSlotSave(SaveBackend &backend, int slot, Session &session) {
     const Status status = StateFromJson(*state, restored);
     if (status != Status::Ok) {
         return status;
+    }
+    // 游标必须对应当前剧本：否则存档错误要等到下一次推进才暴露
+    const Status cursor_status = ValidateCursorNode(session, restored);
+    if (cursor_status != Status::Ok) {
+        return cursor_status;
     }
     session.state = restored;
     session.silent_steps = static_cast<int>(silent_steps->get<int64_t>());
