@@ -51,6 +51,7 @@ struct EndingRule {
 
 // 图：剧本图的核心表示
 struct Graph {
+    std::string version;                // 剧本版本号，由 JSON 的 version 字段读入
     std::map<std::string, Node> nodes;
     std::vector<Edge> edges;
     std::string entry_node_id;
@@ -80,7 +81,7 @@ struct Graph {
 // 从剧本 JSON 文本加载图；失败时 out 保持不变
 //
 // 剧本格式（v3.1）：
-//   { "entry_node_id": "...", "global_fallback_target_id": "...",
+//   { "version": "3.1", "entry_node_id": "...", "global_fallback_target_id": "...",
 //     "declarations": { "flags": ["..."], "vars": { "k": 0 }, "collections": ["..."] },
 //     "nodes":  [ { "id": "...", "kind": "presentation", "content": <任意>,
 //                   "entry_effects": [ {"op":"...","key":"...","value":<任意>} ],

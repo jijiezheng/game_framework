@@ -21,10 +21,12 @@ add_executable(core_tests
     test_diag.cpp
     test_guard.cpp
     test_loader.cpp
+    test_validator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/state.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/diag.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/guard.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/graph.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/validator.cpp
 )
 
 target_include_directories(core_tests PRIVATE

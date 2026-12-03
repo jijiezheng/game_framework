@@ -592,7 +592,11 @@ Status LoadGraph(const std::string &json_text, Graph &out) {
         return Status::InvalidGraph;
     }
     Graph graph;
-    Status status = ParseDeclarations(FindMember(doc, "declarations"), &graph.symbols);
+    Status status = ReadStringField(doc, "version", "", &graph.version);
+    if (status != Status::Ok) {
+        return status;
+    }
+    status = ParseDeclarations(FindMember(doc, "declarations"), &graph.symbols);
     if (status != Status::Ok) {
         return status;
     }
