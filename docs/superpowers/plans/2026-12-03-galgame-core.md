@@ -141,7 +141,7 @@ TEST(state_clone_is_deep) { // 对 clone 修改集合不影响原 State
 struct Operand { bool is_ref; Value constant; StateRef ref; };
 enum class CompareOp { Eq, Ne, Lt, Le, Gt, Ge };
 struct Guard { std::string id; std::string kind;  // "and"|"or"|"not"|"cmp"|"contains"
-               std::vector<Guard> children; Guard* child;
+               std::vector<const Guard*> children; Guard* child;  // 均为非拥有指针；树节点由持有者保活且地址稳定（C++11 禁止 vector<Guard> 自嵌入）
                StateRef left; Operand right; CompareOp cmp; StateRef collection; Operand item; };
 Status EvaluateGuard(const Guard* guard, const State& state, bool& out, DiagnosticBus* diag);
 ```

@@ -134,7 +134,7 @@ StateRef      = { namespace: "flag"|"var"|"collection"|"context", key: String, d
 Effect        = { op: "set_flag"|"set_var"|"add_var"|"add_item"|"remove_item"|"set_context",
                   key: String, value: Value }
 Guard         = { id: String, kind: "and"|"or"|"not"|"cmp"|"contains",
-                  children: List<Guard>, child: Guard,
+                  children: List<Guard 引用>（非拥有指针；C++11 禁止 vector 自嵌入，树由持有者保活且地址稳定）, child: Guard 引用,
                   left: StateRef, right: Operand, op: CompareOp,
                   collection: StateRef, item: Operand }
 Operand       = 常量 Value 或 StateRef
