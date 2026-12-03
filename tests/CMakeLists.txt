@@ -24,6 +24,7 @@ add_executable(core_tests
     test_validator.cpp
     test_machine.cpp
     test_manager.cpp
+    test_integration.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/state.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/diag.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/guard.cpp
