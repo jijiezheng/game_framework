@@ -487,6 +487,8 @@ VisitOutcome VisitCurrentNode(Session &session, StepResult &result, std::string 
         }
         session.state = next;
         WriteEnteredNodeId(session, node->id);
+        // 游标属于机器：entry_effects 里的 set_context 不得改写它
+        WriteCurrentNodeId(session, node->id);
         EmitNodeEntered(session, *node);
     }
     if (node->kind == "terminal") {

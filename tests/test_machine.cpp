@@ -1176,3 +1176,33 @@ TEST(machine_fallback_cycle_is_detected) {
     // n_a 只应被进入两次（首次 + 兜底回环），不得靠跳数上限空转
     CHECK(FindNodeEntered(collector, "n_a") >= 0);
 }
+
+// 节点游标由机器独占：entry_effects 写 current_node_id 不得改变实际位置
+const char *kCursorHijackScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_a",
+  "nodes": [
+    { "id": "n_a", "kind": "presentation", "content": { "text": "A" },
+      "entry_effects": [ { "op": "set_context", "key": "current_node_id", "value": "n_evil" } ] },
+    { "id": "n_evil", "kind": "presentation", "content": { "text": "evil" } },
+    { "id": "n_end", "kind": "terminal", "ending_id": "end_a" }
+  ],
+  "edges": [
+    { "id": "e_a", "source_id": "n_a", "target_id": "n_end", "mode": "auto" }
+  ]
+})json";
+
+// entry_effects 改写 current_node_id 时，游标必须仍指向真正进入的节点
+TEST(machine_entry_effect_cannot_hijack_cursor) {
+    Graph graph;
+    CHECK(LoadGraph(kCursorHijackScript, graph) == Status::Ok);
+    DiagnosticBus bus;
+    Session session;
+    InitSession(session, graph, bus);
+
+    const StepResult result = StepUntilSuspendOrEnd(session);
+    CHECK(result.kind == StepResult::Kind::NeedAdvance);
+    CHECK(result.node_id == "n_a");
+    // 游标属于机器，不能被剧本的 entry_effects 改写
+    CHECK(CurrentNodeId(session) == "n_a");
+}
