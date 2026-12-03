@@ -18,7 +18,7 @@
 - 编译标志含 `-fno-exceptions -fno-rtti`（沿用 `Makefile:57`）；禁用 `throw`/`try`/`catch`/`dynamic_cast`/`typeid`。
 - 代码注释全部使用中文；单个函数长度不得超过 50 行（全局 AGENTS.md）。
 - 所有新功能必须有对应单元测试；测试断言必须能因业务规则变化而失败。
-- 剧本图 JSON 版本为 `3.1`；`content` 为不透明对象，核心仅以 `std::string content_raw` 保存与透传。
+- 剧本图 JSON 版本为 `3.1`；`content` 为不透明对象，核心仅以 `std::string content_raw` 保存与透传（语义等价、键序保持，核心不解析）。
 - 出边排序恒为 `(-priority, decl_index)` 升序；`decl_index` 取声明数组下标。
 - 错误只用 `Status` 枚举返回，禁止异常；禁止静默吞错。
 - 诊断订阅者用函数指针 + `void*`，必须 noexcept 语义（无异常可捕获）；重入 emit 深度上限为 8。
