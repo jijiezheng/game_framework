@@ -2,8 +2,11 @@
 #include "test_harness.h"
 #include "core/graph.h"
 
+#include <json.hpp>
+
 #include <map>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -82,84 +85,82 @@ const char *kMinimalDoc = R"json({
   "endings": []
 })json";
 
-} // namespace
-
-TEST(loader_parses_minimal_graph) {
-    Graph graph;
-    CHECK(LoadGraph(kMinimalDoc, graph) == Status::Ok);
-
-    CHECK(graph.entry_node_id == "n_start");
-    CHECK(graph.global_fallback_target_id == "n_bad_end");
-    CHECK(graph.nodes.size() == 1);
-
+// 断言最小剧本的节点部分
+void CheckMinimalNode(const Graph &graph) {
     const Node *node = FindNode(graph, "n_start");
     CHECK(node != nullptr);
-    if (node != nullptr) {
-        CHECK(node->id == "n_start");
-        CHECK(node->kind == "presentation");
-        // 显式 null 的可选字段退化为空值
-        CHECK(node->fallback_target_id.empty());
-        CHECK(node->ending_id.empty());
-        CHECK(node->entry_effects.size() == 1);
-        if (node->entry_effects.size() == 1) {
-            const Effect &effect = node->entry_effects[0];
-            CHECK(effect.op == "set_flag");
-            CHECK(effect.key == "flag_a");
-            CHECK(effect.value.type == Value::Type::Bool);
-            CHECK(effect.value.b == true);
-        }
+    if (node == nullptr) {
+        return;
     }
+    CHECK(node->id == "n_start");
+    CHECK(node->kind == "presentation");
+    // 显式 null 的可选字段退化为空值
+    CHECK(node->fallback_target_id.empty());
+    CHECK(node->ending_id.empty());
+    CHECK(node->entry_effects.size() == 1);
+    if (node->entry_effects.size() == 1) {
+        const Effect &effect = node->entry_effects[0];
+        CHECK(effect.op == "set_flag");
+        CHECK(effect.key == "flag_a");
+        CHECK(effect.value.type == Value::Type::Bool);
+        CHECK(effect.value.b == true);
+    }
+}
 
+// 断言最小剧本的边与 guard 树
+void CheckMinimalEdge(const Graph &graph) {
     CHECK(graph.edges.size() == 1);
-    if (graph.edges.size() == 1) {
-        const Edge &edge = graph.edges[0];
-        CHECK(edge.id == "e_1");
-        CHECK(edge.source_id == "n_start");
-        CHECK(edge.target_id == "n_next");
-        CHECK(edge.mode == "auto");
-        CHECK(edge.priority == 3);
-        CHECK(edge.decl_index == 0);
-        CHECK(edge.effects.empty());
-        // guard 树由图托管，裸指针必须指向池内对象
-        CHECK(edge.guard != nullptr);
-        if (edge.guard != nullptr) {
-            CHECK(edge.guard->id == "g_1");
-            CHECK(edge.guard->kind == "cmp");
-            CHECK(edge.guard->left.ns == "flag");
-            CHECK(edge.guard->left.key == "flag_a");
-            CHECK(edge.guard->cmp == CompareOp::Eq);
-            CHECK(edge.guard->right.is_ref == false);
-            CHECK(edge.guard->right.constant.type == Value::Type::Bool);
-            CHECK(edge.guard->right.constant.b == true);
-        }
-
-        // 可见性 guard 是 and 树：子节点各自独立托管，地址互不相同
-        CHECK(edge.visibility_guard != nullptr);
-        if (edge.visibility_guard != nullptr) {
-            const Guard *root = edge.visibility_guard;
-            CHECK(root->kind == "and");
-            CHECK(root->children.size() == 2);
-            if (root->children.size() == 2) {
-                CHECK(root->children[0]->id == "g_2a");
-                CHECK(root->children[1]->id == "g_2b");
-                CHECK(root->children[0] != root->children[1]);
-                CHECK(root->children[0]->cmp == CompareOp::Ge);
-                CHECK(root->children[0]->right.is_ref == true);
-                CHECK(root->children[0]->right.ref.ns == "var");
-                CHECK(root->children[0]->right.ref.key == "affinity");
-                CHECK(root->children[1]->kind == "not");
-                CHECK(root->children[1]->child != nullptr);
-                if (root->children[1]->child != nullptr) {
-                    CHECK(root->children[1]->child->id == "g_2c");
-                    CHECK(root->children[1]->child->cmp == CompareOp::Ne);
-                }
+    if (graph.edges.size() != 1) {
+        return;
+    }
+    const Edge &edge = graph.edges[0];
+    CHECK(edge.id == "e_1");
+    CHECK(edge.source_id == "n_start");
+    CHECK(edge.target_id == "n_next");
+    CHECK(edge.mode == "auto");
+    CHECK(edge.priority == 3);
+    CHECK(edge.decl_index == 0);
+    CHECK(edge.effects.empty());
+    // guard 树由图托管，裸指针必须指向池内对象
+    CHECK(edge.guard != nullptr);
+    if (edge.guard != nullptr) {
+        CHECK(edge.guard->id == "g_1");
+        CHECK(edge.guard->kind == "cmp");
+        CHECK(edge.guard->left.ns == "flag");
+        CHECK(edge.guard->left.key == "flag_a");
+        CHECK(edge.guard->cmp == CompareOp::Eq);
+        CHECK(edge.guard->right.is_ref == false);
+        CHECK(edge.guard->right.constant.type == Value::Type::Bool);
+        CHECK(edge.guard->right.constant.b == true);
+    }
+    // 可见性 guard 是 and 树：子节点各自独立托管，地址互不相同
+    CHECK(edge.visibility_guard != nullptr);
+    if (edge.visibility_guard != nullptr) {
+        const Guard *root = edge.visibility_guard;
+        CHECK(root->kind == "and");
+        CHECK(root->children.size() == 2);
+        if (root->children.size() == 2) {
+            CHECK(root->children[0]->id == "g_2a");
+            CHECK(root->children[1]->id == "g_2b");
+            CHECK(root->children[0] != root->children[1]);
+            CHECK(root->children[0]->cmp == CompareOp::Ge);
+            CHECK(root->children[0]->right.is_ref == true);
+            CHECK(root->children[0]->right.ref.ns == "var");
+            CHECK(root->children[0]->right.ref.key == "affinity");
+            CHECK(root->children[1]->kind == "not");
+            CHECK(root->children[1]->child != nullptr);
+            if (root->children[1]->child != nullptr) {
+                CHECK(root->children[1]->child->id == "g_2c");
+                CHECK(root->children[1]->child->cmp == CompareOp::Ne);
             }
         }
-        // 池内共 5 个 guard 节点（g_1 / g_2 / g_2a / g_2b / g_2c）
-        CHECK(graph.GuardCount() == 5);
     }
+    // 池内共 5 个 guard 节点（g_1 / g_2 / g_2a / g_2b / g_2c）
+    CHECK(graph.GuardCount() == 5);
+}
 
-    // 声明表：flag/集合是键集合，变量带默认值
+// 断言最小剧本的声明表：flag/集合是键集合，变量带默认值
+void CheckMinimalSymbols(const Graph &graph) {
     CHECK(graph.symbols.flags.size() == 1);
     CHECK(graph.symbols.flags.count("flag_a") == 1);
     CHECK(graph.symbols.collections.size() == 1);
@@ -173,9 +174,101 @@ TEST(loader_parses_minimal_graph) {
     }
 }
 
-TEST(loader_preserves_opaque_content_verbatim) {
-    // content 用带换行与空格的非规范写法：若加载器重新序列化就必然对不上
-    const std::string content_source = "{ \"speaker\": \"铃\",\n  \"text\": \"我们约会吧\" }";
+TEST(loader_parses_minimal_graph) {
+    Graph graph;
+    CHECK(LoadGraph(kMinimalDoc, graph) == Status::Ok);
+
+    CHECK(graph.entry_node_id == "n_start");
+    CHECK(graph.global_fallback_target_id == "n_bad_end");
+    CHECK(graph.nodes.size() == 1);
+
+    CheckMinimalNode(graph);
+    CheckMinimalEdge(graph);
+    CheckMinimalSymbols(graph);
+}
+
+// 断言 content 重新解析后与输入语义等价：嵌套结构、数组、未知键都原样保留
+void CheckContentSemantics(const std::string &content_raw, const std::string &content_source) {
+    const nlohmann::json expected = nlohmann::json::parse(content_source, nullptr, false);
+    const nlohmann::json actual = nlohmann::json::parse(content_raw, nullptr, false);
+    CHECK(!expected.is_discarded());
+    CHECK(!actual.is_discarded());
+    CHECK(actual == expected);
+
+    CHECK(actual.is_object());
+    if (actual.is_object() && actual.contains("a")) {
+        const nlohmann::json &nested = actual["a"];
+        CHECK(nested.is_object());
+        if (nested.is_object() && nested.contains("nested")) {
+            const nlohmann::json &items = nested["nested"];
+            CHECK(items.is_array());
+            CHECK(items.size() == 3);
+            if (items.is_array() && items.size() == 3 && items[2].is_object() &&
+                items[2].contains("deep")) {
+                CHECK(items[2]["deep"].get<std::string>() == "值");
+            }
+        }
+    }
+    CHECK(actual.contains("unknown_key"));
+    if (actual.contains("unknown_key")) {
+        CHECK(actual["unknown_key"].get<bool>() == true);
+    }
+}
+
+// 断言 content 的键序与输入一致：非字母序的 z 仍在 a 之前，未知键位置也不变
+void CheckContentKeyOrder(const std::string &content_raw) {
+    const nlohmann::ordered_json ordered =
+        nlohmann::ordered_json::parse(content_raw, nullptr, false);
+    CHECK(!ordered.is_discarded());
+    if (!ordered.is_discarded() && ordered.is_object()) {
+        std::vector<std::string> keys;
+        for (nlohmann::ordered_json::const_iterator it = ordered.begin(); it != ordered.end();
+             ++it) {
+            keys.push_back(it.key());
+        }
+        CHECK(keys.size() == 4);
+        if (keys.size() == 4) {
+            CHECK(keys[0] == "z");
+            CHECK(keys[1] == "a");
+            CHECK(keys[2] == "unknown_key");
+            CHECK(keys[3] == "esc");
+        }
+    }
+    const size_t z_pos = content_raw.find("\"z\"");
+    const size_t a_pos = content_raw.find("\"a\"");
+    CHECK(z_pos != std::string::npos);
+    CHECK(a_pos != std::string::npos);
+    CHECK(z_pos < a_pos);
+}
+
+// 断言 content 内出现重复键时按解析语义合并：不报错也不丢字段
+void CheckContentDuplicateKeys() {
+    const std::string dup_doc =
+        "{\"nodes\":[{\"id\":\"n2\",\"kind\":\"presentation\",\"content\":{\"a\":1,\"b\":2,\"a\":3}}]}";
+    Graph dup_graph;
+    CHECK(LoadGraph(dup_doc, dup_graph) == Status::Ok);
+    const Node *dup_node = FindNode(dup_graph, "n2");
+    CHECK(dup_node != nullptr);
+    if (dup_node == nullptr) {
+        return;
+    }
+    const nlohmann::json dup_actual =
+        nlohmann::json::parse(dup_node->content_raw, nullptr, false);
+    CHECK(!dup_actual.is_discarded());
+    CHECK(dup_actual.is_object());
+    CHECK(dup_actual.size() == 2);
+    if (dup_actual.is_object() && dup_actual.contains("a") && dup_actual.contains("b")) {
+        CHECK(dup_actual["a"].get<int>() == 3);  // 后出现的同名字段覆盖先出现的
+        CHECK(dup_actual["b"].get<int>() == 2);  // 其余字段不丢
+    }
+}
+
+} // namespace
+
+TEST(loader_preserves_opaque_content_semantically) {
+    // content 内含嵌套结构、数组、未知键与转义字符：语义必须等价且键序保持
+    const std::string content_source =
+        R"json({"z":1,"a":{"nested":[1,2,{"deep":"值"}]},"unknown_key":true,"esc":"引号\"与换行\n"})json";
     const std::string doc =
         std::string("{\"nodes\":[{\"id\":\"n1\",\"kind\":\"presentation\",\"content\":") +
         content_source + "}]}";
@@ -185,9 +278,14 @@ TEST(loader_preserves_opaque_content_verbatim) {
 
     const Node *node = FindNode(graph, "n1");
     CHECK(node != nullptr);
-    if (node != nullptr) {
-        CHECK(node->content_raw == content_source);
+    if (node == nullptr) {
+        return;
     }
+    CHECK(!node->content_raw.empty());
+
+    CheckContentSemantics(node->content_raw, content_source);
+    CheckContentKeyOrder(node->content_raw);
+    CheckContentDuplicateKeys();
 }
 
 TEST(loader_returns_error_on_malformed_json) {
@@ -200,6 +298,33 @@ TEST(loader_returns_error_on_malformed_json) {
     // 失败时不得污染 out
     CHECK(graph.nodes.empty());
     CHECK(graph.edges.empty());
+}
+
+// 节点类型与边模式必须是规格枚举，越界一律拒绝
+TEST(loader_rejects_invalid_enums) {
+    const char *bad_kind = R"json({
+  "nodes": [ { "id": "n1", "kind": "dialogue" } ]
+})json";
+    Graph kind_graph;
+    CHECK(LoadGraph(bad_kind, kind_graph) == Status::InvalidGraph);
+    CHECK(kind_graph.nodes.empty());
+
+    const char *bad_mode = R"json({
+  "nodes": [ { "id": "n1", "kind": "presentation" } ],
+  "edges": [ { "id": "e1", "source_id": "n1", "target_id": "n1", "mode": "jump" } ]
+})json";
+    Graph mode_graph;
+    CHECK(LoadGraph(bad_mode, mode_graph) == Status::InvalidGraph);
+    CHECK(mode_graph.edges.empty());
+
+    // 规格枚举内的取值正常加载
+    const char *good = R"json({
+  "nodes": [ { "id": "n1", "kind": "terminal" } ],
+  "edges": [ { "id": "e1", "source_id": "n1", "target_id": "n1", "mode": "choice" } ]
+})json";
+    Graph good_graph;
+    CHECK(LoadGraph(good, good_graph) == Status::Ok);
+    CHECK(good_graph.edges.size() == 1);
 }
 
 TEST(loader_rejects_duplicate_ids) {

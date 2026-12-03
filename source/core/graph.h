@@ -16,11 +16,11 @@ struct SymbolTable {
     std::map<std::string, Value> vars;
 };
 
-// 节点：content_raw 是 content 的原文文本，核心不解析其结构
+// 节点：content_raw 是 content 的透传文本，语义等价且键序与输入一致，核心不解析其结构
 struct Node {
     std::string id;
     std::string kind;         // presentation / router / action / terminal
-    std::string content_raw;  // content 的原文（不透明透传）
+    std::string content_raw;  // content 的透传文本（不透明）
     std::string fallback_target_id;
     std::string ending_id;
     std::vector<Effect> entry_effects;
@@ -91,7 +91,7 @@ struct Graph {
 //     "endings":[ { "ending_id": "...", "priority": 0, "guard": null } ] }
 //
 // 加载规则：
-//   1. content 原样保存为原文文本（逐字节保持输入写法），核心不解析；
+//   1. content 透传为序列化文本：语义等价且键序与输入一致，核心不解析；
 //   2. decl_index 一律取声明数组下标，JSON 里写的 decl_index 被忽略；
 //   3. 缺失或显式 null 的可选字段取空值（空串/0/空容器/空指针）；
 //   4. 重复 node.id / edge.id 返回 InvalidGraph，不允许静默覆盖；

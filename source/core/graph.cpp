@@ -9,304 +9,10 @@
 #include <utility>
 #include <vector>
 
-using json = nlohmann::json;
+// ordered_json 保留对象键的插入顺序，content 透传时键序与输入一致
+using json = nlohmann::ordered_json;
 
 namespace {
-
-// ===== 原文扫描：定位 content 在输入文本中的原始区间 =====
-
-// 原文区间 [begin, end)
-struct RawRange {
-    size_t begin;
-    size_t end;
-};
-
-// 跳过空白字符
-void SkipSpace(const std::string &text, size_t *pos) {
-    while (*pos < text.size()) {
-        const char c = text[*pos];
-        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-            ++(*pos);
-        } else {
-            break;
-        }
-    }
-}
-
-// 跳过 JSON 字符串；成功时 pos 指向结束引号之后
-bool SkipString(const std::string &text, size_t *pos) {
-    if (*pos >= text.size() || text[*pos] != '"') {
-        return false;
-    }
-    ++(*pos);
-    while (*pos < text.size()) {
-        const char c = text[*pos];
-        if (c == '\\') {
-            if (*pos + 1 >= text.size()) {
-                return false;
-            }
-            *pos += 2;
-            continue;
-        }
-        ++(*pos);
-        if (c == '"') {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool SkipObject(const std::string &text, size_t *pos);
-bool SkipArray(const std::string &text, size_t *pos);
-
-// 跳过一个 JSON 值；成功时 pos 指向该值之后
-bool SkipValue(const std::string &text, size_t *pos) {
-    SkipSpace(text, pos);
-    if (*pos >= text.size()) {
-        return false;
-    }
-    const char c = text[*pos];
-    if (c == '{') {
-        return SkipObject(text, pos);
-    }
-    if (c == '[') {
-        return SkipArray(text, pos);
-    }
-    if (c == '"') {
-        return SkipString(text, pos);
-    }
-    // 数字与 true/false/null：读到分隔符为止
-    const size_t begin = *pos;
-    while (*pos < text.size()) {
-        const char ch = text[*pos];
-        if (ch == ',' || ch == ']' || ch == '}' || ch == ' ' || ch == '\t' || ch == '\n' ||
-            ch == '\r') {
-            break;
-        }
-        ++(*pos);
-    }
-    return *pos > begin;
-}
-
-// 跳过 JSON 对象；成功时 pos 指向对象的结束花括号之后
-bool SkipObject(const std::string &text, size_t *pos) {
-    if (*pos >= text.size() || text[*pos] != '{') {
-        return false;
-    }
-    ++(*pos);
-    SkipSpace(text, pos);
-    if (*pos < text.size() && text[*pos] == '}') {
-        ++(*pos);
-        return true;
-    }
-    while (true) {
-        SkipSpace(text, pos);
-        if (!SkipString(text, pos)) {
-            return false;
-        }
-        SkipSpace(text, pos);
-        if (*pos >= text.size() || text[*pos] != ':') {
-            return false;
-        }
-        ++(*pos);
-        if (!SkipValue(text, pos)) {
-            return false;
-        }
-        SkipSpace(text, pos);
-        if (*pos >= text.size()) {
-            return false;
-        }
-        if (text[*pos] == ',') {
-            ++(*pos);
-            continue;
-        }
-        if (text[*pos] == '}') {
-            ++(*pos);
-            return true;
-        }
-        return false;
-    }
-}
-
-// 跳过 JSON 数组；成功时 pos 指向数组的结束方括号之后
-bool SkipArray(const std::string &text, size_t *pos) {
-    if (*pos >= text.size() || text[*pos] != '[') {
-        return false;
-    }
-    ++(*pos);
-    SkipSpace(text, pos);
-    if (*pos < text.size() && text[*pos] == ']') {
-        ++(*pos);
-        return true;
-    }
-    while (true) {
-        if (!SkipValue(text, pos)) {
-            return false;
-        }
-        SkipSpace(text, pos);
-        if (*pos >= text.size()) {
-            return false;
-        }
-        if (text[*pos] == ',') {
-            ++(*pos);
-            continue;
-        }
-        if (text[*pos] == ']') {
-            ++(*pos);
-            return true;
-        }
-        return false;
-    }
-}
-
-// 成员名是否与目标一致；转义写法用 JSON 解析后比较
-bool KeyMatches(const std::string &key_source, const std::string &key) {
-    if (key_source == key) {
-        return true;
-    }
-    if (key_source.find('\\') == std::string::npos) {
-        return false;
-    }
-    const json parsed = json::parse("\"" + key_source + "\"", nullptr, false);
-    if (parsed.is_discarded() || !parsed.is_string()) {
-        return false;
-    }
-    return parsed.get<std::string>() == key;
-}
-
-// 在对象区间内查找成员的值区间；同名成员取最后一个（与 JSON 解析器的重复键语义一致）
-bool FindMemberRange(const std::string &text, const RawRange &object, const std::string &key,
-                     RawRange *out) {
-    size_t pos = object.begin;
-    if (pos >= text.size() || text[pos] != '{') {
-        return false;
-    }
-    ++pos;
-    SkipSpace(text, &pos);
-    if (pos < text.size() && text[pos] == '}') {
-        return false;
-    }
-    bool found = false;
-    while (true) {
-        SkipSpace(text, &pos);
-        const size_t key_begin = pos + 1;
-        if (!SkipString(text, &pos)) {
-            return false;
-        }
-        const size_t key_end = pos - 1;
-        SkipSpace(text, &pos);
-        if (pos >= text.size() || text[pos] != ':') {
-            return false;
-        }
-        ++pos;
-        SkipSpace(text, &pos);
-        const size_t value_begin = pos;
-        if (!SkipValue(text, &pos)) {
-            return false;
-        }
-        const size_t value_end = pos;
-        SkipSpace(text, &pos);
-        if (pos >= text.size()) {
-            return false;
-        }
-        if (KeyMatches(text.substr(key_begin, key_end - key_begin), key)) {
-            found = true;
-            out->begin = value_begin;
-            out->end = value_end;
-        }
-        if (text[pos] == ',') {
-            ++pos;
-            continue;
-        }
-        if (text[pos] == '}') {
-            break;
-        }
-        return false;
-    }
-    return found;
-}
-
-// 收集数组元素的原文区间
-bool CollectElementRanges(const std::string &text, const RawRange &array,
-                          std::vector<RawRange> *out) {
-    out->clear();
-    size_t pos = array.begin;
-    if (pos >= text.size() || text[pos] != '[') {
-        return false;
-    }
-    ++pos;
-    SkipSpace(text, &pos);
-    if (pos < text.size() && text[pos] == ']') {
-        return true;
-    }
-    while (true) {
-        SkipSpace(text, &pos);
-        const size_t begin = pos;
-        if (!SkipValue(text, &pos)) {
-            return false;
-        }
-        RawRange range;
-        range.begin = begin;
-        range.end = pos;
-        out->push_back(range);
-        SkipSpace(text, &pos);
-        if (pos >= text.size()) {
-            return false;
-        }
-        if (text[pos] == ',') {
-            ++pos;
-            continue;
-        }
-        if (text[pos] == ']') {
-            return true;
-        }
-        return false;
-    }
-}
-
-// 定位顶层对象的原文区间
-bool FindDocumentRange(const std::string &text, RawRange *out) {
-    size_t pos = 0;
-    SkipSpace(text, &pos);
-    if (pos >= text.size() || text[pos] != '{') {
-        return false;
-    }
-    out->begin = pos;
-    if (!SkipObject(text, &pos)) {
-        return false;
-    }
-    out->end = pos;
-    return true;
-}
-
-// 收集各节点 content 的原文区间；与节点数组下标一一对应，定位失败时返回空数组
-std::vector<RawRange> CollectContentSpans(const std::string &text, const json &nodes) {
-    std::vector<RawRange> spans;
-    RawRange document;
-    if (!FindDocumentRange(text, &document)) {
-        return spans;
-    }
-    RawRange nodes_range;
-    if (!FindMemberRange(text, document, "nodes", &nodes_range)) {
-        return spans;
-    }
-    std::vector<RawRange> elements;
-    if (!CollectElementRanges(text, nodes_range, &elements)) {
-        return spans;
-    }
-    if (elements.size() != nodes.size()) {
-        return spans;
-    }
-    for (size_t i = 0; i < elements.size(); ++i) {
-        RawRange content;
-        if (FindMemberRange(text, elements[i], "content", &content)) {
-            spans.push_back(content);
-        } else {
-            spans.push_back(RawRange());
-        }
-    }
-    return spans;
-}
 
 // ===== JSON 字段读取 =====
 
@@ -661,39 +367,23 @@ Status ParseDeclarations(const json *value, SymbolTable *out) {
     return ParseVars(FindMember(*value, "vars"), &out->vars);
 }
 
-// 取节点 content 的原文；无法可靠定位时退回序列化形式
-std::string ResolveContentRaw(const std::string &text, const std::vector<RawRange> &spans,
-                              size_t index, const json &node) {
+// 取节点 content 的透传文本：语义等价且键序与输入一致，核心不解析其结构
+std::string ResolveContentRaw(const json &node) {
     const json *content = FindMember(node, "content");
     if (content == nullptr) {
         return std::string();
     }
-    const std::string fallback = content->dump();
-    if (index >= spans.size()) {
-        return fallback;
-    }
-    const RawRange &span = spans[index];
-    if (span.begin >= span.end) {
-        return fallback;
-    }
-    const std::string raw = text.substr(span.begin, span.end - span.begin);
-    const json parsed = json::parse(raw, nullptr, false);
-    if (parsed.is_discarded() || parsed.dump() != fallback) {
-        // 原文与解析结果对不上时不得使用原文，退回序列化形式
-        return fallback;
-    }
-    return raw;
+    return content->dump();
 }
 
 // 解析节点列表
-Status ParseNodes(const json *value, const std::string &text, Graph *graph) {
+Status ParseNodes(const json *value, Graph *graph) {
     if (value == nullptr || value->is_null()) {
         return Status::Ok;
     }
     if (!value->is_array()) {
         return Status::InvalidGraph;
     }
-    const std::vector<RawRange> spans = CollectContentSpans(text, *value);
     for (size_t i = 0; i < value->size(); ++i) {
         const json &item = (*value)[i];
         if (!item.is_object()) {
@@ -714,7 +404,7 @@ Status ParseNodes(const json *value, const std::string &text, Graph *graph) {
         if (!IsKnownNodeKind(node.kind)) {
             return Status::InvalidGraph;
         }
-        node.content_raw = ResolveContentRaw(text, spans, i, item);
+        node.content_raw = ResolveContentRaw(item);
         status = ReadStringField(item, "fallback_target_id", "", &node.fallback_target_id);
         if (status != Status::Ok) {
             return status;
@@ -735,6 +425,67 @@ Status ParseNodes(const json *value, const std::string &text, Graph *graph) {
     return Status::Ok;
 }
 
+// 解析边的标识字段：id 与两端节点
+Status ParseEdgeIdentity(const json &item, Edge *edge) {
+    Status status = ReadStringField(item, "id", "", &edge->id);
+    if (status != Status::Ok) {
+        return status;
+    }
+    if (edge->id.empty()) {
+        return Status::InvalidGraph;
+    }
+    status = ReadStringField(item, "source_id", "", &edge->source_id);
+    if (status != Status::Ok) {
+        return status;
+    }
+    status = ReadStringField(item, "target_id", "", &edge->target_id);
+    if (status != Status::Ok) {
+        return status;
+    }
+    return Status::Ok;
+}
+
+// 解析边的行为字段：模式、优先级与选项文案
+Status ParseEdgeOptions(const json &item, Edge *edge) {
+    Status status = ReadStringField(item, "mode", "", &edge->mode);
+    if (status != Status::Ok) {
+        return status;
+    }
+    if (edge->mode != "choice" && edge->mode != "auto") {
+        return Status::InvalidGraph;
+    }
+    status = ReadIntField(item, "priority", 0, &edge->priority);
+    if (status != Status::Ok) {
+        return status;
+    }
+    status = ReadStringField(item, "label", "", &edge->label);
+    if (status != Status::Ok) {
+        return status;
+    }
+    status = ReadStringField(item, "locked_hint", "", &edge->locked_hint);
+    if (status != Status::Ok) {
+        return status;
+    }
+    return Status::Ok;
+}
+
+// 解析边上的两个条件树
+Status ParseEdgeGuards(const json &item, Graph *graph, Edge *edge) {
+    Guard *guard = nullptr;
+    Status status = ParseGuard(FindMember(item, "guard"), *graph, &guard);
+    if (status != Status::Ok) {
+        return status;
+    }
+    edge->guard = guard;
+    Guard *visibility = nullptr;
+    status = ParseGuard(FindMember(item, "visibility_guard"), *graph, &visibility);
+    if (status != Status::Ok) {
+        return status;
+    }
+    edge->visibility_guard = visibility;
+    return Status::Ok;
+}
+
 // 解析边列表
 Status ParseEdges(const json *value, Graph *graph) {
     if (value == nullptr || value->is_null()) {
@@ -750,53 +501,19 @@ Status ParseEdges(const json *value, Graph *graph) {
             return Status::InvalidGraph;
         }
         Edge edge;
-        Status status = ReadStringField(item, "id", "", &edge.id);
+        Status status = ParseEdgeIdentity(item, &edge);
         if (status != Status::Ok) {
             return status;
         }
-        if (edge.id.empty()) {
-            return Status::InvalidGraph;
-        }
-        status = ReadStringField(item, "source_id", "", &edge.source_id);
-        if (status != Status::Ok) {
-            return status;
-        }
-        status = ReadStringField(item, "target_id", "", &edge.target_id);
-        if (status != Status::Ok) {
-            return status;
-        }
-        status = ReadStringField(item, "mode", "", &edge.mode);
-        if (status != Status::Ok) {
-            return status;
-        }
-        if (edge.mode != "choice" && edge.mode != "auto") {
-            return Status::InvalidGraph;
-        }
-        status = ReadIntField(item, "priority", 0, &edge.priority);
-        if (status != Status::Ok) {
-            return status;
-        }
-        status = ReadStringField(item, "label", "", &edge.label);
-        if (status != Status::Ok) {
-            return status;
-        }
-        status = ReadStringField(item, "locked_hint", "", &edge.locked_hint);
+        status = ParseEdgeOptions(item, &edge);
         if (status != Status::Ok) {
             return status;
         }
         edge.decl_index = i;
-        Guard *guard = nullptr;
-        status = ParseGuard(FindMember(item, "guard"), *graph, &guard);
+        status = ParseEdgeGuards(item, graph, &edge);
         if (status != Status::Ok) {
             return status;
         }
-        edge.guard = guard;
-        Guard *visibility = nullptr;
-        status = ParseGuard(FindMember(item, "visibility_guard"), *graph, &visibility);
-        if (status != Status::Ok) {
-            return status;
-        }
-        edge.visibility_guard = visibility;
         status = ParseEffects(FindMember(item, "effects"), &edge.effects);
         if (status != Status::Ok) {
             return status;
@@ -888,7 +605,7 @@ Status LoadGraph(const std::string &json_text, Graph &out) {
     if (status != Status::Ok) {
         return status;
     }
-    status = ParseNodes(FindMember(doc, "nodes"), json_text, &graph);
+    status = ParseNodes(FindMember(doc, "nodes"), &graph);
     if (status != Status::Ok) {
         return status;
     }
