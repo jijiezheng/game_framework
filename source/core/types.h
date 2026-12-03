@@ -53,6 +53,35 @@ struct Effect {
     Value value;
 };
 
+// 条件操作数：常量或状态引用二选一
+struct Operand {
+    bool is_ref;      // true 时读取 ref，否则使用 constant
+    Value constant;
+    StateRef ref;
+
+    Operand() : is_ref(false) {
+    }
+};
+
+// 比较运算符
+enum class CompareOp { Eq, Ne, Lt, Le, Gt, Ge };
+
+// 条件表达式节点：kind 取 "and"|"or"|"not"|"cmp"|"contains"
+struct Guard {
+    std::string id;
+    std::string kind;
+    std::vector<Guard> children; // and/or 的子节点
+    Guard *child;                // not 的子节点；为空表示无条件真
+    StateRef left;               // cmp 左侧
+    Operand right;               // cmp 右侧
+    CompareOp cmp;
+    StateRef collection;         // contains 的集合引用
+    Operand item;                // contains 的待查元素
+
+    Guard() : child(nullptr), cmp(CompareOp::Eq) {
+    }
+};
+
 // 运行时状态：map/set 保证遍历顺序确定
 struct State {
     std::map<std::string, bool> flags;
