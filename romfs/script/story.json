@@ -1,0 +1,30 @@
+{
+  "title": "星屑之约",
+  "start": "prologue",
+  "scenes": {
+    "prologue": [
+      { "op": "bg", "path": "romfs:/gfx/bg/room.png" },
+      { "op": "say", "name": "", "text": "四月，放学后的教室。夕阳把课桌染成了橘色。" },
+      { "op": "show", "path": "romfs:/gfx/char/girl.png", "pos": "center" },
+      { "op": "say", "name": "铃", "text": "你终于来了。我等了好久。" },
+      { "op": "say", "name": "我", "text": "抱歉，值日拖了点时间。" },
+      { "op": "say", "name": "铃", "text": "那……要不要陪我走一段？" },
+      { "op": "choice", "options": [
+        { "text": "「好啊，一起去。」", "target": "route_a" },
+        { "text": "「抱歉，今天有点事。」", "target": "route_b" }
+      ]}
+    ],
+    "route_a": [
+      { "op": "bg", "path": "romfs:/gfx/bg/street.png" },
+      { "op": "say", "name": "铃", "text": "那就走吧。今天的风，很舒服呢。" },
+      { "op": "say", "name": "", "text": "我们并肩走在樱花飘落的街道上，谁都没有先开口。" },
+      { "op": "say", "name": "铃", "text": "……下次，还能再来吗？" },
+      { "op": "end", "text": "—— 约定成立。" }
+    ],
+    "route_b": [
+      { "op": "say", "name": "铃", "text": "……这样啊。那，明天见。" },
+      { "op": "say", "name": "", "text": "她的背影消失在走廊尽头。夕阳也沉了下去。" },
+      { "op": "end", "text": "—— 有些话，终究没能说出口。" }
+    ]
+  }
+}

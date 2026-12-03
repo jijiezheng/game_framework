@@ -1,0 +1,7 @@
+build/
+tools/*/build/
+tests/build/
+*.nro
+*.elf
+*.nacp
+.superpowers/
