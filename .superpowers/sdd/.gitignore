@@ -1,0 +1,8 @@
+# SDD 工作目录：默认忽略所有临时产物，只放行决策记录
+*
+!.gitignore
+!*/
+!*/plan-path
+!*/progress.md
+!*/task-*-brief.md
+!*/task-*-report.md
