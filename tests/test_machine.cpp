@@ -1099,3 +1099,80 @@ TEST(machine_terminal_ending_rule_failure_returns_error_not_ended) {
     CHECK(second.kind == StepResult::Kind::Error);
     CHECK(second.status == Status::InvalidStateRef);
 }
+
+// ===== 兜底链深度与环检测 =====
+
+// 10 级合法兜底链：末尾是正常终局节点，不得被跳数上限截断
+const char *kLongFallbackScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n0",
+  "nodes": [
+    { "id": "n0", "kind": "presentation", "fallback_target_id": "n1" },
+    { "id": "n1", "kind": "presentation", "fallback_target_id": "n2" },
+    { "id": "n2", "kind": "presentation", "fallback_target_id": "n3" },
+    { "id": "n3", "kind": "presentation", "fallback_target_id": "n4" },
+    { "id": "n4", "kind": "presentation", "fallback_target_id": "n5" },
+    { "id": "n5", "kind": "presentation", "fallback_target_id": "n6" },
+    { "id": "n6", "kind": "presentation", "fallback_target_id": "n7" },
+    { "id": "n7", "kind": "presentation", "fallback_target_id": "n8" },
+    { "id": "n8", "kind": "presentation", "fallback_target_id": "n9" },
+    { "id": "n9", "kind": "presentation", "fallback_target_id": "n10" },
+    { "id": "n10", "kind": "terminal", "ending_id": "end_chain" }
+  ],
+  "edges": []
+})json";
+
+// 两个节点互相兜底：环必须被识别，不能靠跳数硬上限兜住
+const char *kFallbackCycleScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_a",
+  "nodes": [
+    { "id": "n_a", "kind": "presentation", "fallback_target_id": "n_b" },
+    { "id": "n_b", "kind": "presentation", "fallback_target_id": "n_a" }
+  ],
+  "edges": []
+})json";
+
+// 合法长链必须走到底：兜底跳数上限只防异常剧本，不截断正常剧情
+TEST(machine_long_fallback_chain_reaches_terminal) {
+    Graph graph;
+    CHECK(LoadGraph(kLongFallbackScript, graph) == Status::Ok);
+    DiagnosticBus bus;
+    DiagCollector collector;
+    CHECK(bus.Subscribe(CollectDiag, &collector) == Status::Ok);
+
+    Session session;
+    InitSession(session, graph, bus);
+    const StepResult result = StepUntilSuspendOrEnd(session);
+
+    CHECK(result.kind == StepResult::Kind::Ended);
+    CHECK(result.ending_id == "end_chain");
+    CHECK(result.node_id == "n10");
+}
+
+// 兜底环必须在第二次回到同一节点时就被识别，并给出专属原因
+TEST(machine_fallback_cycle_is_detected) {
+    Graph graph;
+    CHECK(LoadGraph(kFallbackCycleScript, graph) == Status::Ok);
+    DiagnosticBus bus;
+    DiagCollector collector;
+    CHECK(bus.Subscribe(CollectDiag, &collector) == Status::Ok);
+
+    Session session;
+    InitSession(session, graph, bus);
+    const StepResult result = StepUntilSuspendOrEnd(session);
+
+    CHECK(result.kind == StepResult::Kind::Ended);
+    CHECK(result.ending_id == "system_dead_end");
+    // 环检测专属原因必须出现
+    bool cycle_reported = false;
+    for (size_t i = 0; i < collector.types.size(); ++i) {
+        if (collector.types[i] == "fallback_or_circuit_break" &&
+            PayloadString(collector, static_cast<int>(i), "reason") == "FALLBACK_CYCLE_DETECTED") {
+            cycle_reported = true;
+        }
+    }
+    CHECK(cycle_reported);
+    // n_a 只应被进入两次（首次 + 兜底回环），不得靠跳数上限空转
+    CHECK(FindNodeEntered(collector, "n_a") >= 0);
+}

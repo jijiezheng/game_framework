@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -19,8 +20,12 @@ namespace {
 
 // ===== 常量 =====
 
-// 兜底链跳数上限：与静默节点步数无关，防止兜底目标互相指向造成无限跳转
-const int kMaxFallbackHops = 8;
+// 兜底链跳数硬上限：只用于防御超长异常剧本；正常长链由环检测提前截断
+const int kMaxFallbackHops = 64;
+
+// 兜底链异常原因
+const char *kReasonFallbackCycle = "FALLBACK_CYCLE_DETECTED";
+const char *kReasonFallbackHopLimit = "FALLBACK_HOP_LIMIT_EXCEEDED";
 
 // 结构性失败的诊断原因
 const char *kReasonGuardFailed = "GUARD_EVAL_FAILED";
@@ -541,12 +546,20 @@ bool PickFallbackTarget(const Session &session, const std::string &node_id, std:
 }
 
 // 处理一次兜底：先发诊断事件再选定下一跳；返回 false 表示应以系统结局收尾
-bool HandleFallback(Session &session, const std::string &reason, int &hops) {
+bool HandleFallback(Session &session, const std::string &reason, int &hops,
+                    std::set<std::string> &visited) {
     const std::string node_id = ReadCurrentNodeId(session);
     EmitFailure(session, node_id, reason);
     hops += 1;
-    // 兜底链互相指向时必须熔断，否则会无限跳转
+    // 同一节点第二次成为兜底起点即为环：立即熔断，不靠跳数空转
+    if (visited.count(node_id) == 1) {
+        EmitFailure(session, node_id, kReasonFallbackCycle);
+        return false;
+    }
+    visited.insert(node_id);
+    // 环检测之外的硬上限：防御超长但无环的异常剧本
     if (hops > kMaxFallbackHops) {
+        EmitFailure(session, node_id, kReasonFallbackHopLimit);
         return false;
     }
     std::string target;
@@ -565,9 +578,11 @@ bool HandleFallback(Session &session, const std::string &reason, int &hops) {
 StepResult RunMachine(Session &session, const std::string &pending_reason) {
     std::string reason = pending_reason;
     int fallback_hops = 0;
+    // 单次 RunMachine 内记录已作为兜底起点的节点，用于环检测
+    std::set<std::string> fallback_visited;
     while (true) {
         if (!reason.empty()) {
-            if (!HandleFallback(session, reason, fallback_hops)) {
+            if (!HandleFallback(session, reason, fallback_hops, fallback_visited)) {
                 // 兜底链断裂：以系统结局收尾，会话随即进入已结算状态
                 session.suspend_kind = SuspendKind::Ended;
                 return FinishTerminal(session, "system_dead_end");
