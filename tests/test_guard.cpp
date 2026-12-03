@@ -18,6 +18,10 @@ Value StringValue(const std::string &v) {
     return Value(Value::Type::String, false, 0.0, v);
 }
 
+Value BoolValue(bool v) {
+    return Value(Value::Type::Bool, v, 0.0, std::string());
+}
+
 // 构造不带默认值的引用
 StateRef Ref(const std::string &ns, const std::string &key) {
     StateRef ref;
@@ -64,9 +68,8 @@ Guard ContainsGuard(const std::string &id, const StateRef &collection, const Ope
     return guard;
 }
 
-// 构造双子节点逻辑节点
-Guard BinaryGuard(const std::string &id, const std::string &kind, const Guard &a,
-                  const Guard &b) {
+// 构造双子节点逻辑节点；子节点由调用方保证生命周期
+Guard BinaryGuard(const std::string &id, const std::string &kind, const Guard *a, const Guard *b) {
     Guard guard;
     guard.id = id;
     guard.kind = kind;
@@ -170,7 +173,7 @@ TEST(guard_and_or_short_circuit) {
 
     // and 全真：两个子节点 + 自身各一条诊断
     bool out = false;
-    const Guard and_all = BinaryGuard("and_all", "and", t1, t2);
+    const Guard and_all = BinaryGuard("and_all", "and", &t1, &t2);
     CHECK(EvaluateGuard(&and_all, state, out, &bus) == Status::Ok);
     CHECK(out == true);
     CHECK(counter.calls == 3);
@@ -178,7 +181,7 @@ TEST(guard_and_or_short_circuit) {
     // and 遇 false 立即返回，第二个子节点不得被求值
     counter.calls = 0;
     out = true;
-    const Guard and_short = BinaryGuard("and_short", "and", f1, bad);
+    const Guard and_short = BinaryGuard("and_short", "and", &f1, &bad);
     CHECK(EvaluateGuard(&and_short, state, out, &bus) == Status::Ok);
     CHECK(out == false);
     CHECK(counter.calls == 2);
@@ -186,7 +189,7 @@ TEST(guard_and_or_short_circuit) {
     // or 遇 true 立即返回，第二个子节点不得被求值
     counter.calls = 0;
     out = false;
-    const Guard or_short = BinaryGuard("or_short", "or", t1, bad);
+    const Guard or_short = BinaryGuard("or_short", "or", &t1, &bad);
     CHECK(EvaluateGuard(&or_short, state, out, &bus) == Status::Ok);
     CHECK(out == true);
     CHECK(counter.calls == 2);
@@ -194,7 +197,7 @@ TEST(guard_and_or_short_circuit) {
     // or 全假：两个子节点 + 自身各一条诊断
     counter.calls = 0;
     out = true;
-    const Guard or_all = BinaryGuard("or_all", "or", f1, f1);
+    const Guard or_all = BinaryGuard("or_all", "or", &f1, &f1);
     CHECK(EvaluateGuard(&or_all, state, out, &bus) == Status::Ok);
     CHECK(out == false);
     CHECK(counter.calls == 3);
@@ -273,6 +276,36 @@ TEST(guard_cmp_numeric_and_string) {
     CHECK(out == false);
 }
 
+TEST(guard_cmp_bool_flag) {
+    State state;
+    state.flags["seen"] = true;
+    bool out = false;
+
+    const Guard eq_true =
+        CmpGuard("flag_eq", Ref("flag", "seen"), CompareOp::Eq, ConstOperand(BoolValue(true)));
+    const Guard ne_true =
+        CmpGuard("flag_ne", Ref("flag", "seen"), CompareOp::Ne, ConstOperand(BoolValue(true)));
+
+    // 同类型 Bool 支持相等/不等
+    CHECK(EvaluateGuard(&eq_true, state, out, nullptr) == Status::Ok);
+    CHECK(out == true);
+    CHECK(EvaluateGuard(&ne_true, state, out, nullptr) == Status::Ok);
+    CHECK(out == false);
+
+    // 未设置的 flag 默认为 false
+    const Guard eq_missing = CmpGuard("flag_missing", Ref("flag", "absent"), CompareOp::Eq,
+                                      ConstOperand(BoolValue(true)));
+    CHECK(EvaluateGuard(&eq_missing, state, out, nullptr) == Status::Ok);
+    CHECK(out == false);
+
+    // Bool 与 Number 跨类型比较固定 false
+    const Guard bool_vs_number =
+        CmpGuard("flag_num", Ref("flag", "seen"), CompareOp::Eq, ConstOperand(NumberValue(1)));
+    out = true;
+    CHECK(EvaluateGuard(&bool_vs_number, state, out, nullptr) == Status::Ok);
+    CHECK(out == false);
+}
+
 TEST(guard_cmp_type_mismatch_is_deterministic) {
     State state;
     state.variables["affinity"] = NumberValue(10);
@@ -347,8 +380,8 @@ TEST(guard_eval_is_pure) {
         CmpGuard("var_false", Ref("var", "affinity"), CompareOp::Lt, ConstOperand(NumberValue(0)));
     const Guard contains =
         ContainsGuard("contains", Ref("collection", "cg"), ConstOperand(StringValue("cg_01")));
-    const Guard any = BinaryGuard("any", "or", var_false, contains);
-    const Guard root = BinaryGuard("root", "and", var_cmp, any);
+    const Guard any = BinaryGuard("any", "or", &var_false, &contains);
+    const Guard root = BinaryGuard("root", "and", &var_cmp, &any);
 
     DiagnosticBus bus;
     Counter counter;
@@ -377,7 +410,7 @@ TEST(guard_unknown_kind_returns_error) {
     state.variables["hp"] = NumberValue(5);
     const Guard t1 =
         CmpGuard("t1", Ref("var", "hp"), CompareOp::Ge, ConstOperand(NumberValue(1)));
-    const Guard nested = BinaryGuard("nested", "and", t1, unknown);
+    const Guard nested = BinaryGuard("nested", "and", &t1, &unknown);
     out = false;
     CHECK(EvaluateGuard(&nested, state, out, nullptr) == Status::UnknownGuardKind);
 }

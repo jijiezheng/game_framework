@@ -74,7 +74,7 @@ Status ResolveOperand(const Operand &operand, const State &state, Value &out) {
     return Query(state, operand.ref, out);
 }
 
-// 比较两个值：数值支持全部运算符，字符串只支持相等/不等，其余固定 false
+// 比较两个值：数值支持全部运算符，字符串与布尔只支持相等/不等，其余固定 false
 bool CompareValues(const Value &lhs, CompareOp op, const Value &rhs) {
     if (lhs.type == Value::Type::Number && rhs.type == Value::Type::Number) {
         switch (op) {
@@ -92,6 +92,14 @@ bool CompareValues(const Value &lhs, CompareOp op, const Value &rhs) {
             return lhs.num >= rhs.num;
         }
     }
+    if (lhs.type == Value::Type::Bool && rhs.type == Value::Type::Bool) {
+        if (op == CompareOp::Eq) {
+            return lhs.b == rhs.b;
+        }
+        if (op == CompareOp::Ne) {
+            return lhs.b != rhs.b;
+        }
+    }
     if (lhs.type == Value::Type::String && rhs.type == Value::Type::String) {
         if (op == CompareOp::Eq) {
             return lhs.str == rhs.str;
@@ -107,7 +115,7 @@ bool CompareValues(const Value &lhs, CompareOp op, const Value &rhs) {
 Status EvaluateAnd(const Guard &guard, const State &state, bool &out, DiagnosticBus *diag) {
     for (size_t i = 0; i < guard.children.size(); ++i) {
         bool child_result = false;
-        const Status status = EvaluateGuard(&guard.children[i], state, child_result, diag);
+        const Status status = EvaluateGuard(guard.children[i], state, child_result, diag);
         if (status != Status::Ok) {
             return status;
         }
@@ -126,7 +134,7 @@ Status EvaluateAnd(const Guard &guard, const State &state, bool &out, Diagnostic
 Status EvaluateOr(const Guard &guard, const State &state, bool &out, DiagnosticBus *diag) {
     for (size_t i = 0; i < guard.children.size(); ++i) {
         bool child_result = false;
-        const Status status = EvaluateGuard(&guard.children[i], state, child_result, diag);
+        const Status status = EvaluateGuard(guard.children[i], state, child_result, diag);
         if (status != Status::Ok) {
             return status;
         }

@@ -70,8 +70,8 @@ enum class CompareOp { Eq, Ne, Lt, Le, Gt, Ge };
 struct Guard {
     std::string id;
     std::string kind;
-    std::vector<Guard> children; // and/or 的子节点
-    Guard *child;                // not 的子节点；为空表示无条件真
+    std::vector<const Guard *> children; // and/or 的子节点；非拥有指针，生命周期由持有者保证
+    Guard *child;                        // not 的子节点；为空表示无条件真
     StateRef left;               // cmp 左侧
     Operand right;               // cmp 右侧
     CompareOp cmp;
