@@ -11,11 +11,14 @@
 // 平台无关的存档后端：由平台层实现文件存储，测试用内存实现
 // 约定：Load 在键不存在时返回 Status::NodeNotFound（Status 枚举已冻结，复用"不存在"语义），
 //       其余非 Ok 状态一律视为真实错误，由调用方原样上报
+//       Exists 用于在 Load 报 NodeNotFound 时二次确认：存在却读不出来说明是读取失败，
+//       调用方必须报错而不是当作"无数据"覆盖写入
 class SaveBackend {
   public:
     virtual ~SaveBackend() {}
     virtual Status Load(const std::string &key, std::string &out) = 0;
     virtual Status Save(const std::string &key, const std::string &data) = 0;
+    virtual Status Exists(const std::string &key, bool &out) = 0;
 };
 
 // 全局状态：跨线累积的鉴赏与进度数据，持久化后对所有线路可见
@@ -35,14 +38,23 @@ struct RewindStore {
 // 核心只认节点 id，不解析 content
 class ReadNodeCollector {
   public:
+    ReadNodeCollector() : bus_(nullptr) {}
+
+    // 析构时自动退订：避免总线持有已销毁对象的回调
+    ~ReadNodeCollector();
+
     // 订阅诊断总线；返回 Status::InvalidStateRef 表示总线拒绝了订阅
     Status Attach(DiagnosticBus &bus);
+
+    // 主动解除订阅；未绑定时为无操作
+    Status Detach();
 
     // 已读节点集合
     const std::set<std::string> &ReadNodes() const;
 
   private:
     static void OnDiagnostic(const DiagnosticEvent &event, void *ctx);
+    DiagnosticBus *bus_;
     std::set<std::string> read_nodes_;
 };
 
@@ -51,12 +63,21 @@ class ReadNodeCollector {
 // 一个记录器只能绑定一个会话与一个仓库；记录器持有会话指针，会话存活期间诊断总线才允许发出事件
 class RewindRecorder {
   public:
+    RewindRecorder() : bus_(nullptr), session_(nullptr), store_(nullptr) {}
+
+    // 析构时自动退订：避免总线持有已销毁对象的回调
+    ~RewindRecorder();
+
     // 绑定会话与快照仓库并订阅会话的诊断总线
     // 会话未绑定诊断总线时返回 Status::InvalidStateRef
     Status Attach(Session &session, RewindStore &store);
 
+    // 主动解除订阅；未绑定时为无操作
+    Status Detach();
+
   private:
     static void OnDiagnostic(const DiagnosticEvent &event, void *ctx);
+    DiagnosticBus *bus_;
     Session *session_;
     RewindStore *store_;
 };

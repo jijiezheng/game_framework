@@ -33,12 +33,46 @@ class MemorySaveBackend : public SaveBackend {
         return Status::Ok;
     }
 
+    Status Exists(const std::string &key, bool &out) {
+        out = data_.find(key) != data_.end();
+        return Status::Ok;
+    }
+
     bool HasKey(const std::string &key) const {
         return data_.find(key) != data_.end();
     }
 
   private:
     std::map<std::string, std::string> data_;
+};
+
+// 危险后端：存档确实存在，但 Load 报 NodeNotFound（模拟"读失败被当成缺失"）
+// 用于验证全局存档不会被静默覆盖
+class AmbiguousBackend : public SaveBackend {
+  public:
+    Status Load(const std::string &key, std::string &out) {
+        (void)key;
+        out.clear();
+        return Status::NodeNotFound;
+    }
+
+    Status Save(const std::string &key, const std::string &data) {
+        (void)key;
+        (void)data;
+        ++save_calls;
+        return Status::Ok;
+    }
+
+    Status Exists(const std::string &key, bool &out) {
+        (void)key;
+        out = true;
+        return Status::Ok;
+    }
+
+    int save_calls;
+
+    AmbiguousBackend() : save_calls(0) {
+    }
 };
 
 // ===== 诊断事件收集 =====
@@ -794,4 +828,40 @@ TEST(manager_load_slot_with_unknown_cursor_node_returns_error) {
     // 会话不得被改写
     CHECK(SameState(session.state, before));
     CHECK(ReadFlag(session.state, "keep_flag") == true);
+}
+
+// 全局存档"存在但读不出来"时必须以错误上报，且绝不覆盖写入
+TEST(manager_global_read_failure_does_not_overwrite) {
+    AmbiguousBackend backend;
+    GlobalState global;
+    std::set<std::string> cgs;
+    cgs.insert("cg_1");
+    std::set<std::string> nodes;
+    nodes.insert("n_a");
+
+    const Status status = CommitEndingToGlobal(backend, global, "end_a", cgs, nodes);
+    // 存在却读失败属于真错误，不得当作"无旧档"继续写
+    CHECK(status != Status::Ok);
+    CHECK(backend.save_calls == 0);
+}
+
+// 记录器 Detach 后必须停止采集，且总线订阅数归零
+TEST(manager_recorder_detach_stops_recording) {
+    Graph graph;
+    CHECK(LoadGraph(kRewindScript, graph) == Status::Ok);
+    DiagnosticBus bus;
+    Session session;
+    InitSession(session, graph, bus);
+
+    RewindStore store;
+    RewindRecorder recorder;
+    CHECK(recorder.Attach(session, store) == Status::Ok);
+    CHECK(bus.ListenerCount() == 1);
+    CHECK(recorder.Detach() == Status::Ok);
+    CHECK(bus.ListenerCount() == 0);
+
+    CHECK(StepUntilSuspendOrEnd(session).kind == StepResult::Kind::NeedAdvance);
+    CHECK(SubmitAdvance(session).kind == StepResult::Kind::NeedAdvance);
+    // 已解除绑定：这次转移不得产生任何快照
+    CHECK(store.snapshots.empty());
 }

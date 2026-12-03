@@ -415,7 +415,24 @@ std::string PayloadString(const std::map<std::string, Value> &payload, const std
 // ===== 已读节点收集 =====
 
 Status ReadNodeCollector::Attach(DiagnosticBus &bus) {
-    return bus.Subscribe(&ReadNodeCollector::OnDiagnostic, this);
+    const Status status = bus.Subscribe(&ReadNodeCollector::OnDiagnostic, this);
+    if (status == Status::Ok) {
+        bus_ = &bus;
+    }
+    return status;
+}
+
+Status ReadNodeCollector::Detach() {
+    if (bus_ == nullptr) {
+        return Status::Ok;
+    }
+    DiagnosticBus *bus = bus_;
+    bus_ = nullptr;
+    return bus->Unsubscribe(&ReadNodeCollector::OnDiagnostic, this);
+}
+
+ReadNodeCollector::~ReadNodeCollector() {
+    Detach();
 }
 
 const std::set<std::string> &ReadNodeCollector::ReadNodes() const {
@@ -440,9 +457,28 @@ Status RewindRecorder::Attach(Session &session, RewindStore &store) {
     if (session.diag == nullptr) {
         return Status::InvalidStateRef;
     }
-    session_ = &session;
-    store_ = &store;
-    return session.diag->Subscribe(&RewindRecorder::OnDiagnostic, this);
+    const Status status = session.diag->Subscribe(&RewindRecorder::OnDiagnostic, this);
+    if (status == Status::Ok) {
+        bus_ = session.diag;
+        session_ = &session;
+        store_ = &store;
+    }
+    return status;
+}
+
+Status RewindRecorder::Detach() {
+    if (bus_ == nullptr) {
+        return Status::Ok;
+    }
+    DiagnosticBus *bus = bus_;
+    bus_ = nullptr;
+    session_ = nullptr;
+    store_ = nullptr;
+    return bus->Unsubscribe(&RewindRecorder::OnDiagnostic, this);
+}
+
+RewindRecorder::~RewindRecorder() {
+    Detach();
 }
 
 void RewindRecorder::OnDiagnostic(const DiagnosticEvent &event, void *ctx) {
@@ -568,6 +604,31 @@ Status LoadSlotSave(SaveBackend &backend, int slot, Session &session) {
 
 // ===== 全局状态 =====
 
+namespace {
+
+// 读取已持久化的全局状态，并区分"确实没有旧档"与"有档但读不出来"
+// 后者必须报错：读-改-写若把读失败当成无数据，会用新数据覆盖旧档，静默丢进度
+Status ReadPersistedGlobal(SaveBackend &backend, GlobalState &persisted) {
+    const Status load_status = LoadGlobalState(backend, persisted);
+    if (load_status == Status::Ok) {
+        return Status::Ok;
+    }
+    if (load_status != Status::NodeNotFound) {
+        return load_status;
+    }
+    bool exists = false;
+    const Status exists_status = backend.Exists(kGlobalKey, exists);
+    if (exists_status != Status::Ok) {
+        return exists_status;
+    }
+    if (exists) {
+        return Status::InvalidSessionState;
+    }
+    return Status::Ok;
+}
+
+} // namespace
+
 Status LoadGlobalState(SaveBackend &backend, GlobalState &out) {
     std::string data;
     const Status load_status = backend.Load(kGlobalKey, data);
@@ -586,10 +647,9 @@ Status CommitEndingToGlobal(SaveBackend &backend, GlobalState &global, const std
                             const std::set<std::string> &read_nodes_from_core) {
     // 与后端里已持久化的全局数据做并集：跨线数据不得丢失
     GlobalState persisted;
-    const Status load_status = LoadGlobalState(backend, persisted);
-    if (load_status != Status::Ok && load_status != Status::NodeNotFound) {
-        // 读取失败是真错误：必须上报，不得静默吞掉
-        return load_status;
+    const Status read_status = ReadPersistedGlobal(backend, persisted);
+    if (read_status != Status::Ok) {
+        return read_status;
     }
     global.unlocked_endings.insert(persisted.unlocked_endings.begin(),
                                    persisted.unlocked_endings.end());

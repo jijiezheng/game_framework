@@ -23,6 +23,10 @@ class DiagnosticBus {
     // 注册订阅者；空函数指针不是合法订阅，返回 Status::InvalidStateRef
     Status Subscribe(DiagnosticListener listener, void *ctx);
 
+    // 解除订阅；未注册的组合返回 Status::InvalidStateRef
+    // 订阅者销毁前必须退订，否则总线会回调到已销毁对象
+    Status Unsubscribe(DiagnosticListener listener, void *ctx);
+
     // 同步分发事件；重入深度达到上限后丢弃更深层的事件
     void Emit(const std::string &type, const std::map<std::string, Value> &payload);
 

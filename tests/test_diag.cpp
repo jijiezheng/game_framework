@@ -115,3 +115,22 @@ TEST(diag_reentrant_emit_stops_at_depth_limit) {
     bus.Emit("node_entered", std::map<std::string, Value>());
     CHECK(ctx.calls == 16);
 }
+
+TEST(diag_unsubscribe_stops_delivery) {
+    DiagnosticBus bus;
+    Recorder first;
+    Recorder second;
+    CHECK(bus.Subscribe(RecordListener, &first) == Status::Ok);
+    CHECK(bus.Subscribe(RecordListener, &second) == Status::Ok);
+    CHECK(bus.ListenerCount() == 2);
+
+    CHECK(bus.Unsubscribe(RecordListener, &first) == Status::Ok);
+    CHECK(bus.ListenerCount() == 1);
+    // 重复退订不是合法操作，必须显式报错
+    CHECK(bus.Unsubscribe(RecordListener, &first) == Status::InvalidStateRef);
+
+    bus.Emit("node_entered", std::map<std::string, Value>());
+    // 已退订者不再收到事件，其余订阅者不受影响
+    CHECK(first.calls == 0);
+    CHECK(second.calls == 1);
+}

@@ -26,6 +26,16 @@ Status DiagnosticBus::Subscribe(DiagnosticListener listener, void *ctx) {
     return Status::Ok;
 }
 
+Status DiagnosticBus::Unsubscribe(DiagnosticListener listener, void *ctx) {
+    for (size_t i = 0; i < listeners_.size(); ++i) {
+        if (listeners_[i].first == listener && listeners_[i].second == ctx) {
+            listeners_.erase(listeners_.begin() + static_cast<std::ptrdiff_t>(i));
+            return Status::Ok;
+        }
+    }
+    return Status::InvalidStateRef;
+}
+
 void DiagnosticBus::Emit(const std::string &type,
                          const std::map<std::string, Value> &payload) {
     // 无订阅者或超过重入上限时直接丢弃，避免产生无意义的时间戳
