@@ -110,7 +110,7 @@
   "edges": [
     {
       "id": "e_1", "source_id": "n_start", "target_id": "n_next",
-      "mode": "choice | auto", "priority": 0, "decl_index": 0,
+      "mode": "choice", "priority": 0, "decl_index": 0,
       "label": "选项文本（表现层用，核心只校验非空）",
       "locked_hint": "锁定时提示",
       "guard": null, "visibility_guard": null, "effects": []
