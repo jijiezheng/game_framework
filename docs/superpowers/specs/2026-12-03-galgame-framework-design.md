@@ -184,7 +184,7 @@ Status        = Ok | InvalidStateRef | UnsupportedEffect | UnknownGuardKind
 6. 台词粒度：一个 `presentation` 节点 = 一句台词；`content` 不透明透传，核心不解析。
 7. `NeedAdvance` / `NeedChoice` 均为挂起态，挂起期间不得修改 `state`；只有 `SubmitAdvance` / `SubmitPlayerChoice` 能恢复推进。
 8. 回溯快照记录在"边 effects 已应用、目标节点尚未进入"的时点；回溯只重进目标节点一次（应用一次 `entryEffects`），绝不重放更早节点。
-9. 所有不可恢复的结构性失败必须经 `TriggerFallback` 产生诊断事件，禁止静默挂死。
+9. 所有不可恢复的结构性失败必须以显式 `Status` 上报，**并且**产生一条诊断事件（`fallback_or_circuit_break`，携带失败原因）；走兜底链或直接终止均可，但禁止静默挂死。
 
 ---
 
@@ -383,6 +383,9 @@ FUNCTION TriggerFallback(session, node, reason):
     RETURN StepUntilSuspendOrEnd(session)
 
   IF session.graph.global_fallback_target_id IS NOT NULL:
+    // 图级兜底同样要求目标存在，否则兜底链断裂，直接以 system_dead_end 收尾
+    IF session.graph.global_fallback_target_id NOT IN session.graph.nodes:
+      RETURN FinishTerminal(session, ending_override_id = "system_dead_end")
     session.state.context["current_node_id"] = session.graph.global_fallback_target_id
     RETURN StepUntilSuspendOrEnd(session)
 
