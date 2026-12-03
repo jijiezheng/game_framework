@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+// 诊断事件的时间戳只用于记录与展示，绝不参与任何决策路径（见 diag.h）
+
 // 统一错误码：核心不使用异常，所有失败都通过返回值上报
 enum class Status {
     Ok,

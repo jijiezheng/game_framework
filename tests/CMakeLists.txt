@@ -18,7 +18,9 @@ endif()
 add_executable(core_tests
     test_main.cpp
     test_state.cpp
+    test_diag.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/state.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/diag.cpp
 )
 
 target_include_directories(core_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../source)
