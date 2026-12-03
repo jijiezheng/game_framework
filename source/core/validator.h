@@ -31,4 +31,7 @@ struct ValidationReport {
 
 // 校验整张图的静态合法性
 // 纯函数：不修改 graph，不改写任何 Guard，只产出报告
+//
+// 契约：本函数只校验 LoadGraph 产出的图；但对手写的 Guard 也会给出
+// INVALID_GUARD_KIND，不静默放过未知条件种类
 ValidationReport ValidateGraph(const Graph &graph);

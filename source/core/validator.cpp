@@ -106,7 +106,8 @@ void CheckGuardRefs(const Guard *guard, const std::string &owner,
         CheckOperand(guard->item, subject, symbols, report);
         return;
     }
-    // 未知 kind 由加载器拦截（UnknownGuardKind），校验器不重复报
+    // 未知 kind 不再静默放过：加载器只拦剧本，手写条件必须由校验器兜底
+    report->AddError("INVALID_GUARD_KIND", subject, guard->kind);
 }
 
 // 检查一组效果的 op 合法性与键声明
@@ -210,6 +211,17 @@ void CheckEntryAndNodes(const Graph &graph, ValidationReport *report) {
                              node.fallback_target_id);
         }
         CheckEffects(node.entry_effects, node.id, graph.symbols, report);
+    }
+}
+
+// 阶段一：图级兜底目标必须指向存在的节点
+void CheckGlobalFallback(const Graph &graph, ValidationReport *report) {
+    if (graph.global_fallback_target_id.empty()) {
+        return;
+    }
+    if (graph.nodes.count(graph.global_fallback_target_id) == 0) {
+        report->AddError("INVALID_GLOBAL_FALLBACK_TARGET", "global_fallback_target_id",
+                         graph.global_fallback_target_id);
     }
 }
 
@@ -322,11 +334,12 @@ ValidationReport ValidateGraph(const Graph &graph) {
     }
     // 第一段：入口与引用完整性
     CheckEntryAndNodes(graph, &report);
+    CheckGlobalFallback(graph, &report);
     CheckEdges(graph, &report);
     CheckEndingRules(graph, &report);
     // 第二段：可达性与非终结节点出口
     CheckReachability(graph, &report);
-    // 第三段：分流确定性与静默环路提示
+    // 第三段：router 的分流确定性
     CheckRouters(graph, &report);
     return report;
 }

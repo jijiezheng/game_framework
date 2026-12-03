@@ -3,6 +3,7 @@
 #include "core/graph.h"
 #include "core/validator.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,35 @@ const ValidationIssue *FindIssueByDetail(const ValidationReport &report,
 bool HasIssueWithDetail(const ValidationReport &report, const std::string &code,
                          const std::string &detail) {
     return FindIssueByDetail(report, code, detail) != nullptr;
+}
+
+// 按 id 查找边；找不到时返回空指针
+const Edge *FindEdge(const Graph &graph, const std::string &id) {
+    for (size_t i = 0; i < graph.edges.size(); ++i) {
+        if (graph.edges[i].id == id) {
+            return &graph.edges[i];
+        }
+    }
+    return nullptr;
+}
+
+// 造一条带未知条件种类的边；guard_id 为空表示条件不带 id
+void AddUnknownGuardEdge(Graph *graph, const std::string &edge_id,
+                         const std::string &guard_id, const std::string &kind) {
+    Edge edge;
+    edge.id = edge_id;
+    edge.source_id = "n_start";
+    edge.target_id = "n_end";
+    edge.mode = "auto";
+    edge.priority = 0;
+    edge.decl_index = graph->edges.size();
+    edge.guard = nullptr;
+    edge.visibility_guard = nullptr;
+    std::unique_ptr<Guard> guard(new Guard());
+    guard->id = guard_id;
+    guard->kind = kind;
+    edge.guard = graph->AdoptGuard(std::move(guard));
+    graph->edges.push_back(edge);
 }
 
 // 合法剧本：3 个节点全部可达，无死端，无 router，所有引用均已声明
@@ -123,6 +153,23 @@ TEST(validator_accepts_valid_graph) {
     const size_t guard_count = graph.GuardCount();
     const std::string entry = graph.entry_node_id;
 
+    // 取一条带 cmp 条件的边，逐字段记下条件内容，供校验后比对
+    const Edge *edge_before = FindEdge(graph, "e_2");
+    CHECK(edge_before != nullptr);
+    CHECK(edge_before != nullptr && edge_before->guard != nullptr);
+    std::string guard_kind;
+    std::string guard_left_ns;
+    std::string guard_left_key;
+    if (edge_before != nullptr && edge_before->guard != nullptr) {
+        guard_kind = edge_before->guard->kind;
+        guard_left_ns = edge_before->guard->left.ns;
+        guard_left_key = edge_before->guard->left.key;
+        // 前提确实是 cmp 条件，比对才有意义
+        CHECK(guard_kind == "cmp");
+        CHECK(guard_left_ns == "flag");
+        CHECK(guard_left_key == "flag_a");
+    }
+
     const ValidationReport report = ValidateGraph(graph);
     // 合法图不得有任何问题，告警同样视为不合格
     CHECK(report.issues.empty());
@@ -133,6 +180,16 @@ TEST(validator_accepts_valid_graph) {
     CHECK(graph.edges.size() == edge_count);
     CHECK(graph.GuardCount() == guard_count);
     CHECK(graph.entry_node_id == entry);
+
+    // 条件树内容逐字段不变：不只是数量相同
+    const Edge *edge_after = FindEdge(graph, "e_2");
+    CHECK(edge_after != nullptr);
+    CHECK(edge_after != nullptr && edge_after->guard != nullptr);
+    if (edge_after != nullptr && edge_after->guard != nullptr) {
+        CHECK(edge_after->guard->kind == guard_kind);
+        CHECK(edge_after->guard->left.ns == guard_left_ns);
+        CHECK(edge_after->guard->left.key == guard_left_key);
+    }
 }
 
 TEST(validator_missing_entry_node) {
@@ -570,5 +627,77 @@ TEST(validator_invalid_effect_op_error) {
         CHECK(issue->detail == "set_item");
     }
     CHECK(CountIssues(report, "UNDECLARED_SYMBOL") == 0);
+    CHECK(report.HasError());
+}
+
+// 全局兜底目标必须指向存在的节点：悬空引用属于结构性缺陷
+TEST(validator_invalid_global_fallback_target) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "global_fallback_target_id": "n_ghost",
+      "nodes": [
+        { "id": "n_start", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_1", "source_id": "n_start", "target_id": "n_end", "mode": "auto" }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+    CHECK(graph.global_fallback_target_id == "n_ghost");
+
+    const ValidationReport report = ValidateGraph(graph);
+    // 悬空的全局兜底目标必须报错，且不产生其他问题
+    CHECK(report.issues.size() == 1);
+    const ValidationIssue *issue = FindIssue(report, "INVALID_GLOBAL_FALLBACK_TARGET");
+    CHECK(issue != nullptr);
+    if (issue != nullptr) {
+        CHECK(issue->error);
+        CHECK(issue->subject == "global_fallback_target_id");
+        CHECK(issue->detail == "n_ghost");
+    }
+    CHECK(report.HasError());
+}
+
+// 未知条件种类不再静默放过：加载器只拦剧本，校验器必须兜底拦截手写条件
+TEST(validator_rejects_unknown_guard_kind) {
+    Graph graph;
+    graph.entry_node_id = "n_start";
+
+    Node start;
+    start.id = "n_start";
+    start.kind = "presentation";
+    graph.nodes["n_start"] = start;
+
+    Node end;
+    end.id = "n_end";
+    end.kind = "terminal";
+    graph.nodes["n_end"] = end;
+
+    AddUnknownGuardEdge(&graph, "e_named", "g_odd", "xor");
+    AddUnknownGuardEdge(&graph, "e_unnamed", "", "nand");
+
+    const ValidationReport report = ValidateGraph(graph);
+    // 两处未知 kind 都被拦截，不再静默放过
+    CHECK(report.issues.size() == 2);
+    CHECK(CountIssues(report, "INVALID_GUARD_KIND") == 2);
+
+    // 条件自带 id 时以条件 id 定位问题
+    const ValidationIssue *named = FindIssueByDetail(report, "INVALID_GUARD_KIND", "xor");
+    CHECK(named != nullptr);
+    if (named != nullptr) {
+        CHECK(named->error);
+        CHECK(named->subject == "g_odd");
+    }
+
+    // 条件没有 id 时回退到宿主边 id
+    const ValidationIssue *unnamed = FindIssueByDetail(report, "INVALID_GUARD_KIND", "nand");
+    CHECK(unnamed != nullptr);
+    if (unnamed != nullptr) {
+        CHECK(unnamed->error);
+        CHECK(unnamed->subject == "e_unnamed");
+    }
     CHECK(report.HasError());
 }

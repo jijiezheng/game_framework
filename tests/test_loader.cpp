@@ -360,6 +360,19 @@ TEST(loader_rejects_duplicate_ids) {
     CHECK(ok_graph.edges.size() == 1);
 }
 
+TEST(loader_rejects_non_string_version) {
+    // version 必须是字符串：数值写法不是合法的剧本版本号
+    const char *doc = R"json({
+      "version": 3,
+      "nodes": [ { "id": "n1", "kind": "presentation" } ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::InvalidGraph);
+    // 失败时不得污染 out
+    CHECK(graph.version.empty());
+    CHECK(graph.nodes.empty());
+}
+
 TEST(loader_decl_index_follows_declaration_order) {
     // JSON 里写的 decl_index 一律忽略：核心只认声明数组的下标
     const char *doc = R"json({
