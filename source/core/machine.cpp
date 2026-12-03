@@ -17,13 +17,26 @@ using json = nlohmann::ordered_json;
 
 namespace {
 
+// ===== 常量 =====
+
+// 兜底链跳数上限：与静默节点步数无关，防止兜底目标互相指向造成无限跳转
+const int kMaxFallbackHops = 8;
+
+// 结构性失败的诊断原因
+const char *kReasonGuardFailed = "GUARD_EVAL_FAILED";
+const char *kReasonEffectFailed = "EFFECT_APPLY_FAILED";
+const char *kReasonNodeNotFound = "NODE_NOT_FOUND";
+const char *kReasonNodeKindMismatch = "NODE_KIND_MISMATCH";
+const char *kReasonInvalidNodeKind = "INVALID_NODE_KIND";
+
 // ===== 结果与标量构造 =====
 
-// 构造错误结果：错误码随结果返回，核心不使用异常
-StepResult MakeError(Status status) {
+// 构造错误结果：错误码随结果返回，并携带出错时的状态快照
+StepResult MakeError(const Session &session, Status status) {
     StepResult result;
     result.kind = StepResult::Kind::Error;
     result.status = status;
+    result.final_state = session.state;
     return result;
 }
 
@@ -132,7 +145,8 @@ void EmitTransitionTaken(const Session &session, const Edge &edge) {
 }
 
 // 发出兜底/熔断事件：含节点、原因与状态快照
-void EmitFallback(const Session &session, const std::string &node_id, const std::string &reason) {
+// 结构性失败同样复用该事件类型，但不会进入兜底链
+void EmitFailure(const Session &session, const std::string &node_id, const std::string &reason) {
     if (session.diag == nullptr) {
         return;
     }
@@ -141,6 +155,13 @@ void EmitFallback(const Session &session, const std::string &node_id, const std:
     payload["reason"] = MakeString(reason);
     payload["state_snapshot"] = MakeString(SerializeState(session.state));
     session.diag->Emit("fallback_or_circuit_break", payload);
+}
+
+// 结构性失败：发出诊断事件并返回显式错误码；硬错误不进入兜底链，避免被兜底掩盖
+StepResult MakeStructuralFailure(const Session &session, const std::string &node_id,
+                                 const char *reason, Status status) {
+    EmitFailure(session, node_id, reason);
+    return MakeError(session, status);
 }
 
 // ===== 图查询 =====
@@ -204,15 +225,6 @@ bool EndingLess(const EndingRule *a, const EndingRule *b) {
 
 // ===== 条件与边收集 =====
 
-// 求值可选条件：guard 为空表示恒真；失败时返回错误码且不写入 out
-Status EvalOptional(const Guard *guard, const State &state, DiagnosticBus *diag, bool &out) {
-    if (guard == nullptr) {
-        out = true;
-        return Status::Ok;
-    }
-    return EvaluateGuard(guard, state, out, diag);
-}
-
 // 收集指定模式的出边
 std::vector<const Edge *> CollectEdgesByMode(const Graph &graph, const std::string &node_id,
                                              const std::string &mode) {
@@ -226,6 +238,7 @@ std::vector<const Edge *> CollectEdgesByMode(const Graph &graph, const std::stri
 }
 
 // 收集 guard 为真的 auto 边，并按确定性顺序排序
+// guard 求值失败属于结构性失败：发出诊断事件后原样上报错误码
 Status CollectAutoEdges(const Session &session, const std::string &node_id,
                         std::vector<const Edge *> &out) {
     std::vector<const Edge *> candidates = CollectEdgesByMode(*session.graph, node_id, "auto");
@@ -233,8 +246,9 @@ Status CollectAutoEdges(const Session &session, const std::string &node_id,
     for (size_t i = 0; i < candidates.size(); ++i) {
         bool allowed = false;
         const Status status =
-            EvalOptional(candidates[i]->guard, session.state, session.diag, allowed);
+            EvaluateGuard(candidates[i]->guard, session.state, allowed, session.diag);
         if (status != Status::Ok) {
+            EmitFailure(session, node_id, kReasonGuardFailed);
             return status;
         }
         if (allowed) {
@@ -247,6 +261,7 @@ Status CollectAutoEdges(const Session &session, const std::string &node_id,
 }
 
 // 收集可见选项：visibility_guard 决定可见性，guard 决定可选性
+// 可见性过滤先于可选性判断：不可见的选项不会出现在视图里
 Status CollectVisibleChoices(const Session &session, const std::string &node_id,
                               std::vector<ChoiceView> &views) {
     std::vector<const Edge *> choices = CollectEdgesByMode(*session.graph, node_id, "choice");
@@ -254,16 +269,18 @@ Status CollectVisibleChoices(const Session &session, const std::string &node_id,
     for (size_t i = 0; i < choices.size(); ++i) {
         bool visible = false;
         Status status =
-            EvalOptional(choices[i]->visibility_guard, session.state, session.diag, visible);
+            EvaluateGuard(choices[i]->visibility_guard, session.state, visible, session.diag);
         if (status != Status::Ok) {
+            EmitFailure(session, node_id, kReasonGuardFailed);
             return status;
         }
         if (!visible) {
             continue;
         }
         bool selectable = false;
-        status = EvalOptional(choices[i]->guard, session.state, session.diag, selectable);
+        status = EvaluateGuard(choices[i]->guard, session.state, selectable, session.diag);
         if (status != Status::Ok) {
+            EmitFailure(session, node_id, kReasonGuardFailed);
             return status;
         }
         ChoiceView view;
@@ -279,10 +296,12 @@ Status CollectVisibleChoices(const Session &session, const std::string &node_id,
 // ===== 边消耗与节点进入 =====
 
 // 消耗一条边：应用 effects、记录 history、更新当前节点并发出转移事件
+// effects 应用失败属于结构性失败：发出诊断事件后原样上报错误码
 Status ConsumeEdge(Session &session, const Edge &edge) {
     State next;
     const Status status = ApplyAll(session.state, edge.effects, next);
     if (status != Status::Ok) {
+        EmitFailure(session, edge.source_id, kReasonEffectFailed);
         return status;
     }
     session.state = next;
@@ -298,6 +317,7 @@ Status ConsumeEdge(Session &session, const Edge &edge) {
 // ===== 结局结算 =====
 
 // 按 (-priority, decl_index) 顺序匹配首个 guard 为真的结局规则
+// guard 求值失败属于结构性失败：发出诊断事件后原样上报错误码
 Status MatchEndingRule(Session &session, std::string &out) {
     std::vector<const EndingRule *> rules;
     for (size_t i = 0; i < session.graph->endings.size(); ++i) {
@@ -306,8 +326,10 @@ Status MatchEndingRule(Session &session, std::string &out) {
     std::sort(rules.begin(), rules.end(), EndingLess);
     for (size_t i = 0; i < rules.size(); ++i) {
         bool matched = false;
-        const Status status = EvalOptional(rules[i]->guard, session.state, session.diag, matched);
+        const Status status =
+            EvaluateGuard(rules[i]->guard, session.state, matched, session.diag);
         if (status != Status::Ok) {
+            EmitFailure(session, ReadCurrentNodeId(session), kReasonGuardFailed);
             return status;
         }
         if (matched) {
@@ -332,7 +354,7 @@ StepResult FinishTerminal(Session &session, const std::string &ending_override_i
     if (ending_id.empty()) {
         const Status status = MatchEndingRule(session, ending_id);
         if (status != Status::Ok) {
-            return MakeError(status);
+            return MakeError(session, status);
         }
     }
     StepResult result = MakeResult(StepResult::Kind::Ended, session);
@@ -368,7 +390,7 @@ VisitOutcome DecidePresentation(Session &session, const Node &node, StepResult &
     std::vector<ChoiceView> views;
     Status status = CollectVisibleChoices(session, node.id, views);
     if (status != Status::Ok) {
-        result = MakeError(status);
+        result = MakeError(session, status);
         return VisitOutcome::Failed;
     }
     bool has_selectable = false;
@@ -385,7 +407,7 @@ VisitOutcome DecidePresentation(Session &session, const Node &node, StepResult &
     std::vector<const Edge *> auto_edges;
     status = CollectAutoEdges(session, node.id, auto_edges);
     if (status != Status::Ok) {
-        result = MakeError(status);
+        result = MakeError(session, status);
         return VisitOutcome::Failed;
     }
     // 没有可选项但有可用 auto 边：仍需展示台词，挂起等玩家推进
@@ -409,7 +431,7 @@ VisitOutcome StepSilentNode(Session &session, const Node &node, StepResult &resu
     std::vector<const Edge *> auto_edges;
     const Status status = CollectAutoEdges(session, node.id, auto_edges);
     if (status != Status::Ok) {
-        result = MakeError(status);
+        result = MakeError(session, status);
         return VisitOutcome::Failed;
     }
     if (auto_edges.empty()) {
@@ -418,7 +440,7 @@ VisitOutcome StepSilentNode(Session &session, const Node &node, StepResult &resu
     }
     const Status consumed = ConsumeEdge(session, *auto_edges[0]);
     if (consumed != Status::Ok) {
-        result = MakeError(consumed);
+        result = MakeError(session, consumed);
         return VisitOutcome::Failed;
     }
     return VisitOutcome::Continue;
@@ -429,13 +451,14 @@ VisitOutcome VisitCurrentNode(Session &session, StepResult &result, std::string 
     const std::string node_id = ReadCurrentNodeId(session);
     const Node *node = FindNode(*session.graph, node_id);
     if (node == nullptr) {
-        result = MakeError(Status::NodeNotFound);
+        result = MakeStructuralFailure(session, node_id, kReasonNodeNotFound,
+                                        Status::NodeNotFound);
         return VisitOutcome::Failed;
     }
     State next;
     const Status status = ApplyAll(session.state, node->entry_effects, next);
     if (status != Status::Ok) {
-        result = MakeError(status);
+        result = MakeStructuralFailure(session, node->id, kReasonEffectFailed, status);
         return VisitOutcome::Failed;
     }
     session.state = next;
@@ -453,7 +476,8 @@ VisitOutcome VisitCurrentNode(Session &session, StepResult &result, std::string 
         session.silent_steps = 0;
         return DecidePresentation(session, *node, result, reason);
     }
-    result = MakeError(Status::InvalidGraph);
+    result = MakeStructuralFailure(session, node->id, kReasonInvalidNodeKind,
+                                    Status::InvalidGraph);
     return VisitOutcome::Failed;
 }
 
@@ -462,7 +486,14 @@ VisitOutcome ResumeSuspended(Session &session, StepResult &result, std::string &
     const std::string node_id = ReadCurrentNodeId(session);
     const Node *node = FindNode(*session.graph, node_id);
     if (node == nullptr) {
-        result = MakeError(Status::NodeNotFound);
+        result = MakeStructuralFailure(session, node_id, kReasonNodeNotFound,
+                                        Status::NodeNotFound);
+        return VisitOutcome::Failed;
+    }
+    // 只有展示节点才可能挂起：节点类型不符说明会话状态被外部破坏
+    if (node->kind != "presentation") {
+        result = MakeStructuralFailure(session, node->id, kReasonNodeKindMismatch,
+                                        Status::InvalidSessionState);
         return VisitOutcome::Failed;
     }
     return DecidePresentation(session, *node, result, reason);
@@ -487,12 +518,12 @@ bool PickFallbackTarget(const Session &session, const std::string &node_id, std:
 }
 
 // 处理一次兜底：先发诊断事件再选定下一跳；返回 false 表示应以系统结局收尾
-bool HandleFallback(Session &session, const std::string &reason, int &hops, int hop_limit) {
+bool HandleFallback(Session &session, const std::string &reason, int &hops) {
     const std::string node_id = ReadCurrentNodeId(session);
-    EmitFallback(session, node_id, reason);
+    EmitFailure(session, node_id, reason);
     hops += 1;
     // 兜底链互相指向时必须熔断，否则会无限跳转
-    if (hops > hop_limit) {
+    if (hops > kMaxFallbackHops) {
         return false;
     }
     std::string target;
@@ -511,10 +542,9 @@ bool HandleFallback(Session &session, const std::string &reason, int &hops, int 
 StepResult RunMachine(Session &session, const std::string &pending_reason) {
     std::string reason = pending_reason;
     int fallback_hops = 0;
-    const int hop_limit = session.max_silent_steps > 0 ? session.max_silent_steps : 1;
     while (true) {
         if (!reason.empty()) {
-            if (!HandleFallback(session, reason, fallback_hops, hop_limit)) {
+            if (!HandleFallback(session, reason, fallback_hops)) {
                 // 兜底链断裂：以系统结局收尾，会话随即进入已结算状态
                 session.suspend_kind = SuspendKind::Ended;
                 return FinishTerminal(session, "system_dead_end");
@@ -552,27 +582,27 @@ StepResult RunMachine(Session &session, const std::string &pending_reason) {
 
 StepResult StepUntilSuspendOrEnd(Session &session) {
     if (session.graph == nullptr) {
-        return MakeError(Status::InvalidGraph);
+        return MakeError(session, Status::InvalidGraph);
     }
     if (session.suspend_kind == SuspendKind::Ended) {
         // 会话已结算结局，不能再次推进
-        return MakeError(Status::InvalidSessionState);
+        return MakeError(session, Status::InvalidSessionState);
     }
     return RunMachine(session, std::string());
 }
 
 StepResult SubmitAdvance(Session &session) {
     if (session.graph == nullptr) {
-        return MakeError(Status::InvalidGraph);
+        return MakeError(session, Status::InvalidGraph);
     }
     if (session.suspend_kind != SuspendKind::NeedAdvance) {
-        return MakeError(Status::InvalidSessionState);
+        return MakeError(session, Status::InvalidSessionState);
     }
     const std::string node_id = ReadCurrentNodeId(session);
     std::vector<const Edge *> auto_edges;
     const Status status = CollectAutoEdges(session, node_id, auto_edges);
     if (status != Status::Ok) {
-        return MakeError(status);
+        return MakeError(session, status);
     }
     if (auto_edges.empty()) {
         // 挂起期间没有可用 auto 边：走兜底而不是静默挂死
@@ -581,35 +611,36 @@ StepResult SubmitAdvance(Session &session) {
     session.suspend_kind = SuspendKind::None;
     const Status consumed = ConsumeEdge(session, *auto_edges[0]);
     if (consumed != Status::Ok) {
-        return MakeError(consumed);
+        return MakeError(session, consumed);
     }
     return RunMachine(session, std::string());
 }
 
 StepResult SubmitPlayerChoice(Session &session, const std::string &edge_id) {
     if (session.graph == nullptr) {
-        return MakeError(Status::InvalidGraph);
+        return MakeError(session, Status::InvalidGraph);
     }
     if (session.suspend_kind != SuspendKind::NeedChoice) {
-        return MakeError(Status::InvalidSessionState);
+        return MakeError(session, Status::InvalidSessionState);
     }
     const Edge *edge = FindEdge(*session.graph, edge_id);
     if (edge == nullptr || edge->mode != "choice" ||
         edge->source_id != ReadCurrentNodeId(session)) {
-        return MakeError(Status::InvalidSessionState);
+        return MakeError(session, Status::InvalidSessionState);
     }
     bool selectable = false;
-    const Status status = EvalOptional(edge->guard, session.state, session.diag, selectable);
+    const Status status = EvaluateGuard(edge->guard, session.state, selectable, session.diag);
     if (status != Status::Ok) {
-        return MakeError(status);
+        EmitFailure(session, edge->source_id, kReasonGuardFailed);
+        return MakeError(session, status);
     }
     if (!selectable) {
-        return MakeError(Status::InvalidSessionState);
+        return MakeError(session, Status::InvalidSessionState);
     }
     session.suspend_kind = SuspendKind::None;
     const Status consumed = ConsumeEdge(session, *edge);
     if (consumed != Status::Ok) {
-        return MakeError(consumed);
+        return MakeError(session, consumed);
     }
     return RunMachine(session, std::string());
 }

@@ -5,7 +5,9 @@
 #include "core/machine.h"
 
 #include <map>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -99,6 +101,33 @@ void InitSession(Session &session, const Graph &graph, DiagnosticBus &diag) {
     session.silent_steps = 0;
     session.max_silent_steps = 64;
     session.suspend_kind = SuspendKind::None;
+}
+
+// 可见选项中是否包含指定 edge_id
+bool HasChoice(const std::vector<ChoiceView> &views, const std::string &edge_id) {
+    for (size_t i = 0; i < views.size(); ++i) {
+        if (views[i].edge_id == edge_id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// 让某条边的 guard 恒假：模拟边在挂起期间失效
+void DisableEdgeGuard(Graph &graph, const std::string &edge_id) {
+    std::unique_ptr<Guard> guard(new Guard());
+    guard->id = "g_disabled";
+    guard->kind = "cmp";
+    guard->left.ns = "flag";
+    guard->left.key = "never_set";
+    guard->cmp = CompareOp::Eq;
+    guard->right.is_ref = false;
+    guard->right.constant = Value(Value::Type::Bool, true, 0.0, std::string());
+    for (size_t i = 0; i < graph.edges.size(); ++i) {
+        if (graph.edges[i].id == edge_id) {
+            graph.edges[i].guard = graph.AdoptGuard(std::move(guard));
+        }
+    }
 }
 
 // ===== 剧本夹具 =====
@@ -262,6 +291,158 @@ const char *kGlobalFallbackScript = R"json({
     { "id": "n_global", "kind": "terminal", "ending_id": "end_global" }
   ],
   "edges": []
+})json";
+
+// 两级兜底链：节点级兜底指向另一个也会兜底的节点，图级兜底才是终点
+const char *kTwoLevelFallbackScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_first",
+  "global_fallback_target_id": "n_global",
+  "nodes": [
+    { "id": "n_first", "kind": "presentation", "content": { "text": "第一层" },
+      "fallback_target_id": "n_second" },
+    { "id": "n_second", "kind": "presentation", "content": { "text": "第二层" } },
+    { "id": "n_global", "kind": "terminal", "ending_id": "end_global" }
+  ],
+  "edges": []
+})json";
+
+// 可见性过滤：一个选项无条件可见，另一个被 visibility_guard 隐藏
+const char *kVisibilityScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_pick",
+  "nodes": [
+    { "id": "n_pick", "kind": "presentation", "content": { "text": "选哪个" } },
+    { "id": "n_visible", "kind": "terminal", "ending_id": "end_visible" },
+    { "id": "n_hidden", "kind": "terminal", "ending_id": "end_hidden" }
+  ],
+  "edges": [
+    { "id": "e_visible", "source_id": "n_pick", "target_id": "n_visible",
+      "mode": "choice", "label": "可见选项" },
+    { "id": "e_hidden", "source_id": "n_pick", "target_id": "n_hidden",
+      "mode": "choice", "label": "隐藏选项",
+      "visibility_guard": { "id": "g_vis", "kind": "cmp",
+                            "left": { "ns": "flag", "key": "show_hidden" }, "op": "eq",
+                            "right": { "value": true } } }
+  ]
+})json";
+
+// 隐藏项同时被 guard 锁住：可见性过滤先于可选性判断
+const char *kHiddenLockedScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_pick",
+  "nodes": [
+    { "id": "n_pick", "kind": "presentation", "content": { "text": "选哪个" } },
+    { "id": "n_visible", "kind": "terminal", "ending_id": "end_visible" },
+    { "id": "n_hidden", "kind": "terminal", "ending_id": "end_hidden" }
+  ],
+  "edges": [
+    { "id": "e_visible", "source_id": "n_pick", "target_id": "n_visible",
+      "mode": "choice", "label": "可见选项" },
+    { "id": "e_hidden", "source_id": "n_pick", "target_id": "n_hidden",
+      "mode": "choice", "label": "隐藏且锁定",
+      "visibility_guard": { "id": "g_vis", "kind": "cmp",
+                            "left": { "ns": "flag", "key": "show_hidden" }, "op": "eq",
+                            "right": { "value": true } },
+      "guard": { "id": "g_lock", "kind": "cmp",
+                 "left": { "ns": "flag", "key": "has_key" }, "op": "eq",
+                 "right": { "value": true } } }
+  ]
+})json";
+
+// 唯一选项被隐藏：系统不得把不可见项交给玩家
+const char *kOnlyHiddenScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_pick",
+  "nodes": [
+    { "id": "n_pick", "kind": "presentation", "content": { "text": "选哪个" },
+      "fallback_target_id": "n_dead" },
+    { "id": "n_dead", "kind": "terminal", "ending_id": "end_dead" },
+    { "id": "n_hidden", "kind": "terminal", "ending_id": "end_hidden" }
+  ],
+  "edges": [
+    { "id": "e_hidden", "source_id": "n_pick", "target_id": "n_hidden",
+      "mode": "choice", "label": "隐藏选项",
+      "visibility_guard": { "id": "g_vis", "kind": "cmp",
+                            "left": { "ns": "flag", "key": "show_hidden" }, "op": "eq",
+                            "right": { "value": true } } }
+  ]
+})json";
+
+// 可见但锁定的选项与可用 auto 边共存：不得因为选项全锁而兜底
+const char *kLockedWithAutoScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_gate",
+  "nodes": [
+    { "id": "n_gate", "kind": "presentation", "content": { "text": "锁着但有路" } },
+    { "id": "n_next", "kind": "terminal", "ending_id": "end_next" }
+  ],
+  "edges": [
+    { "id": "e_locked", "source_id": "n_gate", "target_id": "n_next",
+      "mode": "choice", "label": "锁住的选项",
+      "guard": { "id": "g_lock", "kind": "cmp",
+                 "left": { "ns": "flag", "key": "has_key" }, "op": "eq",
+                 "right": { "value": true } } },
+    { "id": "e_auto", "source_id": "n_gate", "target_id": "n_next", "mode": "auto" }
+  ]
+})json";
+
+// router 没有任何出边：没有可用 auto 边，必须走兜底
+const char *kRouterWithoutEdgesScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_router",
+  "nodes": [
+    { "id": "n_router", "kind": "router", "fallback_target_id": "n_dead" },
+    { "id": "n_dead", "kind": "terminal", "ending_id": "end_router_dead" }
+  ],
+  "edges": []
+})json";
+
+// 挂起期间 auto 边失效：推进时没有可用 auto 边，必须走兜底
+const char *kAdvanceWithoutAutoScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_line",
+  "nodes": [
+    { "id": "n_line", "kind": "presentation", "content": { "text": "一句台词" },
+      "fallback_target_id": "n_after" },
+    { "id": "n_next", "kind": "terminal", "ending_id": "end_next" },
+    { "id": "n_after", "kind": "terminal", "ending_id": "end_after" }
+  ],
+  "edges": [
+    { "id": "e_auto", "source_id": "n_line", "target_id": "n_next", "mode": "auto" }
+  ]
+})json";
+
+// 边上的 guard 引用非法命名空间：guard 求值必然失败
+const char *kBrokenGuardScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_gate",
+  "nodes": [
+    { "id": "n_gate", "kind": "presentation", "content": { "text": "条件坏了" },
+      "fallback_target_id": "n_dead" },
+    { "id": "n_dead", "kind": "terminal", "ending_id": "end_dead" }
+  ],
+  "edges": [
+    { "id": "e_auto", "source_id": "n_gate", "target_id": "n_dead", "mode": "auto",
+      "guard": { "id": "g_bad", "kind": "cmp",
+                 "left": { "ns": "bogus", "key": "k" }, "op": "eq",
+                 "right": { "value": true } } }
+  ]
+})json";
+
+// 边上的 effect 类型非法：set_flag 只接受布尔值
+const char *kBrokenEffectScript = R"json({
+  "version": "3.1",
+  "entry_node_id": "n_gate",
+  "nodes": [
+    { "id": "n_gate", "kind": "presentation", "content": { "text": "效果坏了" },
+      "fallback_target_id": "n_dead" },
+    { "id": "n_dead", "kind": "terminal", "ending_id": "end_dead" }
+  ],
+  "edges": [
+    { "id": "e_auto", "source_id": "n_gate", "target_id": "n_dead", "mode": "auto",
+      "effects": [ { "op": "set_flag", "key": "broken", "value": 5 } ] }
+  ]
 })json";
 
 } // namespace
@@ -587,6 +768,235 @@ TEST(machine_no_fallback_target_ends_with_system_dead_end) {
     result = StepUntilSuspendOrEnd(session);
     CHECK(result.kind == StepResult::Kind::Error);
     CHECK(result.status == Status::InvalidSessionState);
+}
+
+// 兜底链跳数与静默步数无关：静默步数上限调小也不得截断两级兜底链
+TEST(machine_fallback_chain_depth_limit_is_independent_of_silent_steps) {
+    Graph graph;
+    CHECK(LoadGraph(kTwoLevelFallbackScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    DiagCollector collector;
+    CHECK(bus.Subscribe(CollectDiag, &collector) == Status::Ok);
+
+    Session session;
+    InitSession(session, graph, bus);
+    // 静默步数上限压到 1：兜底链仍必须走完两级抵达图级兜底目标
+    session.max_silent_steps = 1;
+
+    StepResult result = StepUntilSuspendOrEnd(session);
+    CHECK(result.kind == StepResult::Kind::Ended);
+    CHECK(result.ending_id == "end_global");
+    CHECK(result.node_id == "n_global");
+    // 两级兜底各发一条诊断事件
+    CHECK(CountEvents(collector, "fallback_or_circuit_break") == 2);
+    const int first_index = FindEvent(collector, "fallback_or_circuit_break");
+    CHECK(first_index >= 0);
+    CHECK(PayloadString(collector, first_index, "node_id") == "n_first");
+    CHECK(PayloadString(collector, first_index, "reason") == "NO_AVAILABLE_EXIT_ON_PRESENTATION");
+}
+
+// visibility_guard 为假的选项不得出现在可见列表里
+TEST(machine_hidden_choice_is_filtered_out) {
+    Graph graph;
+    CHECK(LoadGraph(kVisibilityScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    DiagCollector collector;
+    CHECK(bus.Subscribe(CollectDiag, &collector) == Status::Ok);
+
+    Session session;
+    InitSession(session, graph, bus);
+
+    StepResult result = StepUntilSuspendOrEnd(session);
+    CHECK(result.kind == StepResult::Kind::NeedChoice);
+    CHECK(result.choices.size() == 1);
+    // 被隐藏的选项即使自身 guard 通过也不得交给玩家
+    CHECK(HasChoice(result.choices, "e_hidden") == false);
+    if (result.choices.size() == 1) {
+        CHECK(result.choices[0].edge_id == "e_visible");
+        CHECK(result.choices[0].label == "可见选项");
+        CHECK(result.choices[0].selectable == true);
+    }
+}
+
+// 隐藏且锁定的选项不得影响可见且可选的选项
+TEST(machine_hidden_locked_choice_keeps_selectable_choice) {
+    Graph graph;
+    CHECK(LoadGraph(kHiddenLockedScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    DiagCollector collector;
+    CHECK(bus.Subscribe(CollectDiag, &collector) == Status::Ok);
+
+    Session session;
+    InitSession(session, graph, bus);
+
+    StepResult result = StepUntilSuspendOrEnd(session);
+    CHECK(result.kind == StepResult::Kind::NeedChoice);
+    CHECK(result.choices.size() == 1);
+    CHECK(HasChoice(result.choices, "e_hidden") == false);
+    if (result.choices.size() == 1) {
+        CHECK(result.choices[0].edge_id == "e_visible");
+        CHECK(result.choices[0].selectable == true);
+    }
+}
+
+// 唯一选项被隐藏时：系统不得把不可见项交给玩家，走出口缺失兜底
+TEST(machine_only_hidden_choice_is_never_offered) {
+    Graph graph;
+    CHECK(LoadGraph(kOnlyHiddenScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    DiagCollector collector;
+    CHECK(bus.Subscribe(CollectDiag, &collector) == Status::Ok);
+
+    Session session;
+    InitSession(session, graph, bus);
+
+    StepResult result = StepUntilSuspendOrEnd(session);
+    // 不可见项不得让系统挂起等待选择
+    CHECK(result.kind != StepResult::Kind::NeedChoice);
+    CHECK(result.choices.empty());
+    CHECK(result.kind == StepResult::Kind::Ended);
+    CHECK(result.ending_id == "end_dead");
+
+    const int fallback_index = FindEvent(collector, "fallback_or_circuit_break");
+    CHECK(fallback_index >= 0);
+    CHECK(PayloadString(collector, fallback_index, "node_id") == "n_pick");
+    CHECK(PayloadString(collector, fallback_index, "reason") == "NO_AVAILABLE_EXIT_ON_PRESENTATION");
+}
+
+// 可见但锁定的选项与可用 auto 边共存：挂起等待推进，不得兜底
+TEST(machine_locked_choice_with_usable_auto_suspends_for_advance) {
+    Graph graph;
+    CHECK(LoadGraph(kLockedWithAutoScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    DiagCollector collector;
+    CHECK(bus.Subscribe(CollectDiag, &collector) == Status::Ok);
+
+    Session session;
+    InitSession(session, graph, bus);
+
+    StepResult result = StepUntilSuspendOrEnd(session);
+    CHECK(result.kind == StepResult::Kind::NeedAdvance);
+    CHECK(result.node_id == "n_gate");
+    // 锁定的选项仍然可见，但不可选
+    CHECK(result.choices.size() == 1);
+    if (result.choices.size() == 1) {
+        CHECK(result.choices[0].edge_id == "e_locked");
+        CHECK(result.choices[0].selectable == false);
+    }
+    // 有可用 auto 边时不得因为选项全锁而兜底
+    CHECK(CountEvents(collector, "fallback_or_circuit_break") == 0);
+}
+
+// router 没有任何出边：没有可用 auto 边，走兜底并给出 NO_AVAILABLE_AUTO_EDGE
+TEST(machine_router_without_edges_falls_back_with_no_available_auto_edge) {
+    Graph graph;
+    CHECK(LoadGraph(kRouterWithoutEdgesScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    DiagCollector collector;
+    CHECK(bus.Subscribe(CollectDiag, &collector) == Status::Ok);
+
+    Session session;
+    InitSession(session, graph, bus);
+
+    StepResult result = StepUntilSuspendOrEnd(session);
+    CHECK(result.kind == StepResult::Kind::Ended);
+    CHECK(result.ending_id == "end_router_dead");
+    CHECK(result.node_id == "n_dead");
+
+    const int fallback_index = FindEvent(collector, "fallback_or_circuit_break");
+    CHECK(fallback_index >= 0);
+    CHECK(PayloadString(collector, fallback_index, "node_id") == "n_router");
+    CHECK(PayloadString(collector, fallback_index, "reason") == "NO_AVAILABLE_AUTO_EDGE");
+    // 兜底目标必须被真正进入
+    CHECK(FindNodeEntered(collector, "n_dead") >= 0);
+}
+
+// 挂起期间 auto 边失效：推进时走兜底并给出 NO_AVAILABLE_AUTO_EDGE_ON_ADVANCE
+TEST(machine_advance_without_available_auto_edge_falls_back) {
+    Graph graph;
+    CHECK(LoadGraph(kAdvanceWithoutAutoScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    DiagCollector collector;
+    CHECK(bus.Subscribe(CollectDiag, &collector) == Status::Ok);
+
+    Session session;
+    InitSession(session, graph, bus);
+
+    StepResult result = StepUntilSuspendOrEnd(session);
+    CHECK(result.kind == StepResult::Kind::NeedAdvance);
+    CHECK(result.node_id == "n_line");
+
+    // 让这条 auto 边在挂起期间失效，模拟边不再可用
+    DisableEdgeGuard(graph, "e_auto");
+
+    result = SubmitAdvance(session);
+    CHECK(result.kind == StepResult::Kind::Ended);
+    // 走的是兜底目标而不是 auto 边的目标
+    CHECK(result.ending_id == "end_after");
+    CHECK(result.node_id == "n_after");
+
+    const int fallback_index = FindEvent(collector, "fallback_or_circuit_break");
+    CHECK(fallback_index >= 0);
+    CHECK(PayloadString(collector, fallback_index, "node_id") == "n_line");
+    CHECK(PayloadString(collector, fallback_index, "reason") == "NO_AVAILABLE_AUTO_EDGE_ON_ADVANCE");
+}
+
+// guard 求值失败：返回显式错误码并发出诊断事件，但不进入兜底链
+TEST(machine_guard_failure_emits_diagnostic_and_error) {
+    Graph graph;
+    CHECK(LoadGraph(kBrokenGuardScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    DiagCollector collector;
+    CHECK(bus.Subscribe(CollectDiag, &collector) == Status::Ok);
+
+    Session session;
+    InitSession(session, graph, bus);
+
+    StepResult result = StepUntilSuspendOrEnd(session);
+    CHECK(result.kind == StepResult::Kind::Error);
+    CHECK(result.status == Status::InvalidStateRef);
+
+    const int failure_index = FindEvent(collector, "fallback_or_circuit_break");
+    CHECK(failure_index >= 0);
+    CHECK(PayloadString(collector, failure_index, "node_id") == "n_gate");
+    CHECK(PayloadString(collector, failure_index, "reason") == "GUARD_EVAL_FAILED");
+    // 硬错误不得被兜底掩盖：兜底目标不得被进入
+    CHECK(FindNodeEntered(collector, "n_dead") < 0);
+}
+
+// effects 应用失败：返回显式错误码并发出诊断事件，但不进入兜底链
+TEST(machine_effect_failure_emits_diagnostic_and_error) {
+    Graph graph;
+    CHECK(LoadGraph(kBrokenEffectScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    DiagCollector collector;
+    CHECK(bus.Subscribe(CollectDiag, &collector) == Status::Ok);
+
+    Session session;
+    InitSession(session, graph, bus);
+
+    StepResult result = StepUntilSuspendOrEnd(session);
+    CHECK(result.kind == StepResult::Kind::NeedAdvance);
+
+    result = SubmitAdvance(session);
+    CHECK(result.kind == StepResult::Kind::Error);
+    CHECK(result.status == Status::TypeMismatch);
+
+    const int failure_index = FindEvent(collector, "fallback_or_circuit_break");
+    CHECK(failure_index >= 0);
+    CHECK(PayloadString(collector, failure_index, "node_id") == "n_gate");
+    CHECK(PayloadString(collector, failure_index, "reason") == "EFFECT_APPLY_FAILED");
+    // 硬错误不得被兜底掩盖：兜底目标不得被进入
+    CHECK(FindNodeEntered(collector, "n_dead") < 0);
 }
 
 // 节点没有本地兜底时：使用图级全局兜底目标
