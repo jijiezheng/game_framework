@@ -108,6 +108,9 @@ TEST(sample_pack_flow_covers_choice_guard_and_ending) {
     CHECK(step.node_id == "SMP_01");
     const ContentView view = parseContent(step.content_raw);
     CHECK(view.valid);
+    // content 原样透传：原始串中必须保留 v3.1 字段名
+    CHECK(step.content_raw.find("seList") != std::string::npos);
+    CHECK(step.content_raw.find("dialogue") != std::string::npos);
     CHECK(view.dialogue.text == "SAMPLE line one");
     CHECK(view.scene.background.asset_id == "bg_sample");
     CHECK(view.audio.bgm.asset_id == "bgm_sample");
