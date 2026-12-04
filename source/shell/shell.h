@@ -21,12 +21,13 @@ struct PackDescriptor {
 };
 
 enum class ShellMode {
-    Boot, PackSelect, Title, LoadGame, Gallery, Settings, Credits, Game, Fatal
+    Boot, PackSelect, Title, LoadGame, Gallery, Settings, Credits, Game, Fatal, SaveGame
 };
 
 enum class ShellInput { Up, Down, Left, Right, Confirm, Cancel };
 
-enum class ShellActionKind { None, StartGame, LoadGame, Quit };
+// 必须先于 ShellAction 定义：ShellAction::kind 使用本类型
+enum class ShellActionKind { None, StartGame, LoadGame, Quit, SaveGame };
 
 struct ShellAction {
     ShellActionKind kind = ShellActionKind::None;
@@ -224,7 +225,7 @@ class Shell {
         slot_occupied_[0] = slot0;
         slot_occupied_[1] = slot1;
         slot_occupied_[2] = slot2;
-        if (view_.mode == ShellMode::LoadGame) {
+        if (view_.mode == ShellMode::LoadGame || view_.mode == ShellMode::SaveGame) {
             RebuildLoadItems();
         }
     }
@@ -233,6 +234,28 @@ class Shell {
         if (view_.mode == ShellMode::Game) {
             EnterTitle();
         }
+    }
+
+    // 仅游戏内有效：打开槽位选择保存菜单，等待 Confirm 产出 SaveGame 动作
+    void enterSaveGame() {
+        if (view_.mode != ShellMode::Game) {
+            return;
+        }
+        view_.mode = ShellMode::SaveGame;
+        RebuildLoadItems();
+        view_.cursor = 0;
+        view_.error.clear();
+        view_.hint = "A: 保存　B: 返回";
+    }
+
+    // 平台层落盘成功后调用：回到游戏并清掉菜单状态
+    void notifySaveDone() {
+        EnterGame();
+    }
+
+    // 平台层落盘失败后调用：保留菜单并显示错误原因
+    void notifySaveFailed(const std::string &reason) {
+        view_.error = reason;
     }
 
     const ShellView &view() const {
@@ -370,6 +393,15 @@ class Shell {
         view_.hint.clear();
     }
 
+    // 从标题新游戏 / 读取 / 保存返回游戏态的统一入口
+    void EnterGame() {
+        view_.mode = ShellMode::Game;
+        view_.items.clear();
+        view_.cursor = 0;
+        view_.error.clear();
+        view_.hint.clear();
+    }
+
     ShellAction OnConfirm() {
         ShellAction action;
         switch (view_.mode) {
@@ -384,8 +416,7 @@ class Shell {
                     case 0: // 新游戏
                         action.kind = ShellActionKind::StartGame;
                         action.pack_root = selected_pack_root_;
-                        view_.mode = ShellMode::Game;
-                        view_.items.clear();
+                        EnterGame();
                         break;
                     case 1: // 读取
                         view_.mode = ShellMode::LoadGame;
@@ -422,8 +453,15 @@ class Shell {
                     action.kind = ShellActionKind::LoadGame;
                     action.pack_root = selected_pack_root_;
                     action.slot = static_cast<int>(view_.cursor);
-                    view_.mode = ShellMode::Game;
-                    view_.items.clear();
+                    EnterGame();
+                }
+                break;
+            case ShellMode::SaveGame:
+                if (view_.cursor < detail::kLoadItemCount) {
+                    action.kind = ShellActionKind::SaveGame;
+                    action.pack_root = selected_pack_root_;
+                    action.slot = static_cast<int>(view_.cursor);
+                    // 停留在 SaveGame，由平台层落盘后决定 notifySaveDone/Failed
                 }
                 break;
             case ShellMode::Gallery:
@@ -448,6 +486,9 @@ class Shell {
             case ShellMode::Gallery:
             case ShellMode::Credits:
                 EnterTitle();
+                break;
+            case ShellMode::SaveGame:
+                EnterGame();
                 break;
             default:
                 break;
