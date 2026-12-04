@@ -125,6 +125,8 @@ bool VnView::load(const Graph &graph) {
     mFadeFromAssetId.clear();
     mBackgroundAssetId.clear();
     mLastVisualNodeId.clear();
+    mLastMapFallbackNodeId.clear();
+    mSystemActionMissingLogged = false;
     syncNodeVisuals(true);
     return ok;
 }
@@ -149,6 +151,10 @@ void VnView::update(platform::InputMask down, float dt) {
     const bool cancel = (down & platform::kInputCancel) != 0;
     const bool up = (down & platform::kInputUp) != 0;
     const bool move_down = (down & platform::kInputDown) != 0;
+    // 松开确认键前只记一次缺失 handler；下一次按压算一次新 occurrence。
+    if (!confirm) {
+        mSystemActionMissingLogged = false;
+    }
 
     // 终态只接受确认 → Dismiss
     if (mStage.kind() == StepResult::Kind::Error ||
@@ -175,16 +181,18 @@ void VnView::update(platform::InputMask down, float dt) {
             mStage.handle(presentation::StageInput::ChoiceDown);
         }
         if (confirm) {
-            // 白名单系统动作不提交 core：立即上报宿主并结束本帧输入处理。
+            // 注入 handler 时白名单系统动作不提交 core：上报宿主并立即结束本帧。
             const std::string action =
                 presentation::SystemActionFor(mStage.content(), mStage.choiceIndex());
-            if (!action.empty()) {
-                if (mSystemAction != nullptr) {
-                    mSystemAction(action, mSystemActionContext);
-                } else {
-                    printf("VNView: system action %s has no handler\n", action.c_str());
-                }
+            if (!action.empty() && mSystemAction != nullptr) {
+                mSystemAction(action, mSystemActionContext);
                 return;
+            }
+            // 未注入 handler 不得卡住选项：只记一次日志，随后照常提交 core。
+            if (!action.empty() && !mSystemActionMissingLogged) {
+                printf("VNView: system action %s has no handler; submitting choice\n",
+                       action.c_str());
+                mSystemActionMissingLogged = true;
             }
             mStage.handle(presentation::StageInput::Advance);
         }
@@ -257,6 +265,8 @@ bool VnView::onAfterRestore(const StepResult &step) {
     mFadeFromAssetId.clear();
     mBackgroundAssetId = mStage.presentation().background_asset_id;
     mLastVisualNodeId = mStage.nodeId();
+    mLastMapFallbackNodeId.clear();
+    mSystemActionMissingLogged = false;
     // 恢复页由行游标定位，打字机必须先按该页重配，再全显；否则下一帧
     // update() 会用旧页的基线重新 configure，把全显状态清掉。
     mTypewriter.configure(presentation::PageCharCount(
@@ -460,6 +470,7 @@ void VnView::renderChoices() {
 
     // 取值只来自 Stage::content()；core 的 ChoiceView 仍提供 label / 可选性。
     const presentation::ContentView &content = mStage.content();
+    const std::string node_id = mStage.nodeId();
     const std::string &style = content.interaction.choice_style;
     const bool wants_map = content.menu_map.present &&
                            (style == "map" || style == "hotspot_map");
@@ -518,10 +529,11 @@ void VnView::renderChoices() {
         }
         return;
     }
-    if (wants_map) {
-        // 贴图条件不齐（尺寸不符 / 资源缺失）必须回退，不许留空白画面。
+    // renderChoices 每帧调用：回退日志按节点节流，回退绘制本身仍走原 list 路径。
+    if (wants_map && mLastMapFallbackNodeId != node_id) {
         printf("VNView: map choices unavailable (style=%s items=%zu choices=%zu) -> list\n",
                style.c_str(), content.menu_map.items.size(), choices.size());
+        mLastMapFallbackNodeId = node_id;
     }
 
     const int n = static_cast<int>(choices.size());

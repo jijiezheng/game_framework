@@ -85,6 +85,8 @@ private:
     void *mResolveContext;
     SystemActionFn mSystemAction = nullptr;
     void *mSystemActionContext = nullptr;
+    // 无 handler 的缺失日志按一次确认按压节流，避免按住 A 时逐帧刷屏
+    bool mSystemActionMissingLogged = false;
     std::map<std::string, SDL_Texture *> mTextures;
     // 解析/加载失败过的 assetId：负缓存，避免每帧重复日志与文件 I/O
     std::set<std::string> mFailedAssets;
@@ -100,6 +102,8 @@ private:
     std::string mFadeFromAssetId;
     std::string mLastVisualNodeId;
     std::string mBackgroundAssetId;
+    // 地图回退日志每节点只打一次；换节点 / 重载会话时清空
+    std::string mLastMapFallbackNodeId;
 
     // 页内 revealed 换算成 Stage/VisiblePrefix 使用的全局 UTF-8 字符序号
     std::size_t revealedCharIndex() const;

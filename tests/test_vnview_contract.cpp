@@ -220,3 +220,34 @@ TEST(vnview_map_render_uses_content_view) {
     CHECK(contains(main_source, "consumePendingStart()"));
     CHECK(contains(main_source, "system_action"));
 }
+
+TEST(vnview_map_fallback_log_once_per_node) {
+    // renderChoices 每帧调用：回退日志必须由节点级 guard 节流，
+    // 但回退本身仍走原 list 渲染（行为断言见 vnview_map_render_uses_content_view）。
+    const std::string header = readSource("source/vnview.h");
+    CHECK(contains(header, "std::string mLastMapFallbackNodeId;"));
+    const std::string source = readSource("source/vnview.cpp");
+    CHECK(contains(source, "if (wants_map && mLastMapFallbackNodeId != node_id)"));
+    CHECK(contains(source, "mLastMapFallbackNodeId = node_id;"));
+    CHECK(contains(source, "mLastMapFallbackNodeId.clear();"));
+}
+
+TEST(vnview_system_action_missing_handler_submits_normally) {
+    // 无 handler 时不得卡在选项上：只记一次日志，随后照常提交 core。
+    const std::string header = readSource("source/vnview.h");
+    CHECK(contains(header, "bool mSystemActionMissingLogged = false;"));
+    const std::string source = readSource("source/vnview.cpp");
+    CHECK(contains(source, "if (!action.empty() && mSystemAction != nullptr)"));
+    CHECK(contains(source, "mSystemActionMissingLogged = true;"));
+    CHECK(contains(source, "mSystemActionMissingLogged = false;"));
+
+    Graph graph = MakeMapMenuGraph();
+    presentation::Stage stage(presentation::StageLayout(1140, 14, 5), FixedMeasure,
+                              nullptr, NoPlay, nullptr);
+    CHECK(stage.load(graph));
+    CHECK(presentation::SystemActionFor(stage.content(),
+                                        static_cast<size_t>(stage.choiceIndex())) ==
+          "load");
+    CHECK(stage.handle(presentation::StageInput::Advance));
+    CHECK(stage.nodeId() == "S_END");
+}
