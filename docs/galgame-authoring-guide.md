@@ -327,6 +327,13 @@ id 只要全局唯一即可，但**保持可读性**对排查兜底链、死端�
 
 **assetId 必须注册**：立绘与 CG 的 `assetId` 都要写进 `manifest.assets`，框架**不按目录猜路径**。立绘取角色声明的 `appearanceId`（为空则取 `actorId`），CG 取快照字段 `cg_asset_id`。未注册、解析失败或纹理加载失败时静默跳过绘制并写日志，正文照常显示。
 
+**背景 transition（M7a 已交付）**：写在 `content.scene.background.transition`，形如 `{ "type": "crossfade", "durationMs": 400 }`。
+
+- `transition.type`：`crossfade` 为新背景与旧背景交叉淡化；`fade` / `fadein` 为从底色淡入新背景；其它取值（含缺省）一律瞬切。
+- `transition.durationMs` 是**绝对毫秒**，`<=0` 等同瞬切；过渡只影响背景绘制，不阻塞正文与输入。
+- 背景 `assetId` 为空表示淡出到底色（底色由表现层清屏色提供），不加载纹理。
+- 过渡只在**节点切换且 `assetId` 实际变化**时触发；同一节点内重复配置不重放。读档 / 回溯的恢复路径会重置淡入状态（§12.3），**不重放历史过渡**。
+
 ### 4.2 字体
 
 游戏包 `font/NotoSansSC.otf`（路径由 `manifest.font` 指定），表现层以 **30px** 打开。
@@ -792,18 +799,18 @@ M3 的 BGM / SE 播放回调都只打日志（假回调），不接 `Mix_PlayMus
 | CG 绘制 | 快照 `cg_asset_id` 非空时全屏铺满，复用纹理缓存与负缓存 |
 | 语音播放 | `content.audio.voice` 经 `PlayVoiceFn` → `main` → `AudioSink::playVoice` 播放，只支持 WAV，复用 SE 音量，支持打断；恢复路径静默（§4.3） |
 | BGM / SE 播放 | M5 已交付：Switch 后端经 SDL_mixer 播放真实 BGM / SE（§14） |
+| 淡入 / 背景 transition | M7a 已交付：`crossfade` 新旧交叉淡化，`fade` / `fadein` 从底色淡入，未知类型或 `durationMs <= 0` 瞬切；只在节点切换且 `assetId` 变化时触发，读档 / 回溯由 `VnView::onAfterRestore()` 抑制重放（§4.1） |
 
 **仍未实现（归 M7）**
 
 | 项 | 现状 | 归属 |
 | --- | --- | --- |
 | video | `video` 是一次性快照字段，只可被单测验证，不渲染 | M7 表现层 |
-| 淡入 / 背景 transition | 快照只保存静态 `assetId`，`transition` 保留在 `content()`，不渲染过渡 | M7 表现层 |
 | 桌面 / Web 后端 | 接口已平台解耦，尚无桌面 / Web 的 `PlatformBackend` 实现 | M7 平台后端 |
 
 ### 12.5 当前测试规模
 
-§11 末尾"预期 140 个用例"是 M2 阶段的历史描述，保留原文不改。M3 加入快照、BGM 回调与静默恢复断言后，host 测试现共 **206 个用例、0 失败**；Switch 默认包与样例包均构建通过，样例包的 `bg_sample` 背景已打入 RomFS，构建产物中的加载路径可走通。
+§11 末尾"预期 140 个用例"是 M2 阶段的历史描述，保留原文不改。M3 加入快照、BGM 回调与静默恢复断言后，host 测试现共 **216 个用例、0 失败**；Switch 默认包与样例包均构建通过，样例包的 `bg_sample` 背景已打入 RomFS，构建产物中的加载路径可走通。
 
 ---
 
@@ -862,7 +869,7 @@ M5 把平台能力收进 `platform::PlatformBackend` / `platform::AudioSink`（`
 
 ### 14.2 仍未交付
 
-M6 已交付逐字打字机、角色立绘（静态帧）、CG 与语音播放（见 §12.4）；**仍未交付**的是立绘 motion 动画、video 播放、淡入 / 背景 transition，以及桌面 / Web 后端，均归 M7。
+M6 已交付逐字打字机、角色立绘（静态帧）、CG 与语音播放，M7a 已交付淡入 / 背景 transition（见 §12.4）；**仍未交付**的是立绘 motion 动画、video 播放，以及桌面 / Web 后端，均归 M7。
 
 ### 14.3 Switch 实机验证步骤
 

@@ -115,6 +115,12 @@ bool VnView::load(const Graph &graph) {
         mStage.kind() == StepResult::Kind::Error) {
         revealAllText();
     }
+    // 重复 load 不得沿用旧背景 / 旧过渡状态；先清空视觉基线，再强制同步首节点
+    mFade.reset();
+    mFadeFromAssetId.clear();
+    mBackgroundAssetId.clear();
+    mLastVisualNodeId.clear();
+    syncNodeVisuals(true);
     return ok;
 }
 
@@ -128,6 +134,11 @@ void VnView::update(platform::InputMask down, float dt) {
     const int scaled = mPace.scaledDeltaMs(ms);
     // 固定顺序：先推进 cue 时间，再推进逐字，随后用全局序号补触发 at_char
     mStage.advanceTime(scaled);
+
+    // 早退前先同步上一帧遗留的节点变化（选项 / 终态节点也覆盖），
+    // 随后用原始 ms 推进过渡；选项 / 终态画面里过渡仍继续。
+    syncNodeVisuals(false);
+    mFade.advance(ms);
 
     const bool confirm = (down & platform::kInputConfirm) != 0;
     const bool cancel = (down & platform::kInputCancel) != 0;
@@ -172,6 +183,10 @@ void VnView::update(platform::InputMask down, float dt) {
         }
     }
 
+    // 所有 handle() 分支之后再次同步：捕捉本帧 Advance 造成的同帧换节点，
+    // 过渡本帧 alpha 为 0；本帧不再推进时钟，下一帧继续。
+    syncNodeVisuals(false);
+
     // 换页 / 换节点检测；放在输入之后，本帧 Advance 后的新页也能立即 configure
     const std::string node_id = mStage.nodeId();
     const std::size_t page = mStage.page();
@@ -214,6 +229,49 @@ void VnView::revealAllText() {
     // 读档恢复在 update 之外换节点/页；同步基线，避免下一帧 configure 清掉全显
     mLastNodeId = mStage.nodeId();
     mLastPage = mStage.page();
+}
+
+bool VnView::onAfterRestore(const StepResult &step) {
+    // 顺序由本方法保证：Stage 先切到恢复节点，再全显并抑制背景过渡（M6 R6）
+    const bool ok = mStage.onAfterRestore(step);
+    if (!ok) {
+        return false;
+    }
+    mFade.reset();
+    mFadeFromAssetId.clear();
+    mBackgroundAssetId = mStage.presentation().background_asset_id;
+    mLastVisualNodeId = mStage.nodeId();
+    revealAllText();
+    return true;
+}
+
+void VnView::syncNodeVisuals(bool force) {
+    const std::string node = mStage.nodeId();
+    if (!force && node == mLastVisualNodeId) {
+        return;
+    }
+    mLastVisualNodeId = node;
+    const presentation::SceneView &scene = mStage.content().scene;
+    if (!scene.background.present) {
+        return;
+    }
+    const std::string &next = scene.background.asset_id;
+    const std::string prev = mBackgroundAssetId;
+    mBackgroundAssetId = next;
+    const presentation::TransitionSpec &transition = scene.background.transition;
+    if (!presentation::shouldStartFade(prev, next, transition.present)) {
+        mFade.reset();
+        return;
+    }
+    mFadeFromAssetId = prev;
+    const presentation::FadeKind kind = presentation::parseFadeKind(transition.type);
+    if (kind == presentation::FadeKind::None) {
+        // 未知类型瞬切：保持 reset 状态，alpha 明确为 255
+        printf("VNView: unknown background transition type: %s\n", transition.type.c_str());
+        mFade.reset();
+        return;
+    }
+    mFade.begin(kind, transition.duration_ms);
 }
 
 void VnView::render() {
@@ -267,10 +325,37 @@ SDL_Texture *VnView::textureForAsset(const std::string &asset_id, const char *ki
     return mTextures.insert(std::make_pair(asset_id, tex)).first->second;
 }
 
+void VnView::drawWithAlpha(SDL_Texture *tex, int alpha) {
+    SDL_BlendMode old_blend = SDL_BLENDMODE_NONE;
+    Uint8 old_alpha = 255;
+    SDL_GetTextureBlendMode(tex, &old_blend);
+    SDL_GetTextureAlphaMod(tex, &old_alpha);
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureAlphaMod(tex, static_cast<Uint8>(alpha));
+    SDL_RenderCopyEx(mRen, tex, nullptr, nullptr, 0, nullptr, SDL_FLIP_NONE);
+    // 恢复原有状态，避免污染后续静态背景 / 立绘 dimmed 绘制
+    SDL_SetTextureBlendMode(tex, old_blend);
+    SDL_SetTextureAlphaMod(tex, old_alpha);
+}
+
 void VnView::renderBackground() {
+    const std::string &asset_id = mStage.presentation().background_asset_id;
+    if (mFade.active()) {
+        const int a = mFade.alpha();
+        if (mFade.kind() == presentation::FadeKind::CrossFade) {
+            SDL_Texture *from = textureForAsset(mFadeFromAssetId, "background");
+            if (from != nullptr) {
+                drawWithAlpha(from, 255 - a);
+            }
+        }
+        SDL_Texture *tex = textureForAsset(asset_id, "background");
+        if (tex != nullptr) {
+            drawWithAlpha(tex, a);
+        }
+        return;
+    }
     // 静态背景铺满屏幕；缩放/过渡不属于 M3
-    SDL_Texture *tex = textureForAsset(mStage.presentation().background_asset_id,
-                                       "background");
+    SDL_Texture *tex = textureForAsset(asset_id, "background");
     if (tex != nullptr) {
         SDL_RenderCopyEx(mRen, tex, nullptr, nullptr, 0, nullptr, SDL_FLIP_NONE);
     }

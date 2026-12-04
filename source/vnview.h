@@ -18,6 +18,7 @@
 
 #include "core/graph.h"
 #include "platform/platform_backend.h"
+#include "presentation/background_fade.h"
 #include "presentation/reading_pace.h"
 #include "presentation/stage.h"
 #include "presentation/typewriter.h"
@@ -62,6 +63,9 @@ public:
     // 立即全显当前页：只触发本页范围内的 at_char cue，不翻页
     void revealAllText();
 
+    // Stage 恢复 + 全显 + 抑制背景过渡的单入口
+    bool onAfterRestore(const StepResult &step);
+
 private:
     SDL_Renderer *mRen;
     TTF_Font *mFont;
@@ -80,10 +84,20 @@ private:
     std::size_t mLastPage = 0;
     bool mForceRevealAll = false;
 
+    // 背景过渡：独立于打字机的视觉节点基线与纹理状态
+    presentation::BackgroundFade mFade;
+    std::string mFadeFromAssetId;
+    std::string mLastVisualNodeId;
+    std::string mBackgroundAssetId;
+
     // 页内 revealed 换算成 Stage/VisiblePrefix 使用的全局 UTF-8 字符序号
     std::size_t revealedCharIndex() const;
     // 三处绘制（背景 / CG / 立绘）共用的纹理缓存与负缓存
     SDL_Texture *textureForAsset(const std::string &asset_id, const char *kind);
+    // 以显式 blend + alpha 绘制一层纹理，绘制后恢复原状态
+    void drawWithAlpha(SDL_Texture *tex, int alpha);
+    // 按视觉节点基线同步背景与过渡；本函数不推进过渡时钟
+    void syncNodeVisuals(bool force);
     void renderBackground();
     void renderCg();
     void renderCharacters();
