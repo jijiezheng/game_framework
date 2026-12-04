@@ -61,16 +61,20 @@ VnView::VnView(SDL_Renderer *ren, TTF_Font *font)
 }
 
 bool VnView::load(const Graph &graph) {
-    printf("VNView: nodes=%zu edges=%zu entry=%s\n", graph.nodes.size(),
-           graph.edges.size(), graph.entry_node_id.c_str());
     const bool ok = mStage.load(graph);
     if (!ok) {
         printf("VNView: %s\n", mStage.error().c_str());
+        return ok;
     }
+    printf("VNView: nodes=%zu edges=%zu entry=%s\n", graph.nodes.size(),
+           graph.edges.size(), graph.entry_node_id.c_str());
     return ok;
 }
 
 void VnView::update(const PadState *pad, float dt) {
+    if (mStage.finished()) {
+        return;
+    }
     mStage.advanceTime(static_cast<int>(dt * 1000.0f));
     const u64 down = padGetButtonsDown(pad);
 
@@ -126,16 +130,14 @@ void VnView::render() {
 }
 
 void VnView::renderBody() {
-    // Stage 的页大小由节点种类决定，与注入的 StageLayout 同源
-    const int page_size = (mStage.kind() == StepResult::Kind::NeedChoice)
-                              ? kChoiceBodyLines
-                              : kBodyLines;
-    const size_t start = mStage.page() * static_cast<size_t>(page_size);
+    // 页大小以 Stage 状态为准，绘制起点不复制 Stage 的分页规则
+    const size_t page_size = mStage.pageSize();
+    const size_t start = mStage.page() * page_size;
     const SDL_Color body = {234, 238, 248, 255};
     const std::vector<std::string> &lines = mStage.displayLines();
     int y = kBodyTop;
-    for (int i = 0; i < page_size; ++i) {
-        const size_t index = start + static_cast<size_t>(i);
+    for (size_t i = 0; i < page_size; ++i) {
+        const size_t index = start + i;
         if (index >= lines.size()) {
             break;
         }

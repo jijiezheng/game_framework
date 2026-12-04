@@ -111,6 +111,10 @@ public:
         mCues.advanceTime(delta_ms);
     }
 
+    // 处理一次输入：通常返回 false 表示输入被忽略且状态不变。
+    // 例外：末页推进核心（SubmitAdvance / SubmitPlayerChoice）返回 Error 时，
+    // 返回 false 但状态已进入 Error 态（mStep / mError 已更新）。
+    // M3 接入者不能把 false 一律当作「无副作用」，应随后检查 kind() / error()。
     bool handle(StageInput input) {
         if (mFinished) {
             return false;
@@ -200,6 +204,11 @@ public:
 
     size_t page() const {
         return mPage;
+    }
+
+    // 当前节点一屏显示行数，绘制起点必须以此为准（Stage 是视图状态唯一真源）
+    size_t pageSize() const {
+        return mPageSize;
     }
 
     size_t pageCount() const {

@@ -198,6 +198,8 @@ TEST(stage_terminal_input_exit) {
     CHECK(stage.finished() == false);
 
     // 终态只接受 Dismiss
+    CHECK(!stage.handle(StageInput::Advance));
+    CHECK(!stage.handle(StageInput::ChoiceDown));
     CHECK(!stage.handle(StageInput::SkipToEnd));
     CHECK(stage.finished() == false);
     CHECK(stage.kind() == StepResult::Kind::Ended);
@@ -218,6 +220,7 @@ TEST(stage_error_state_ignores_non_dismiss) {
     CHECK(stage.finished() == false);
 
     CHECK(!stage.handle(StageInput::ChoiceUp));
+    CHECK(!stage.handle(StageInput::Advance));
     CHECK(!stage.handle(StageInput::SkipToEnd));
     CHECK(stage.finished() == false);
     CHECK(stage.kind() == StepResult::Kind::Error);
@@ -233,6 +236,7 @@ TEST(stage_choice_navigation_and_locked_submission_is_noop) {
     const bool loaded = LoadSampleGraphForStage(pack, graph, error);
     CHECK(loaded);
     if (!loaded) {
+        CHECK(!error.empty());
         return;
     }
     Stage stage(StageLayout{}, FixedMeasure, nullptr, NoPlay, nullptr);
