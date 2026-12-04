@@ -55,6 +55,55 @@ Graph MakeStageGraph(const std::string &content_obj) {
     return graph;
 }
 
+// 构造链式图 S_01 -> S_02 -> ... -> S_END；每条边 mode=choice，
+// 使每个 presentation 节点挂起 NeedChoice，可用 handle(Advance) 逐个推进。
+// contents[i] 是第 i 个 presentation 节点的 content JSON 对象文本。
+Graph MakeChoiceChain(const std::vector<std::string> &contents) {
+    nlohmann::json doc;
+    doc["version"] = "3.1";
+    doc["entry_node_id"] = "S_01";
+    doc["global_fallback_target_id"] = "S_END";
+
+    nlohmann::json nodes = nlohmann::json::array();
+    for (size_t i = 0; i < contents.size(); ++i) {
+        nlohmann::json node = nlohmann::json::object();
+        const std::string id = "S_" + std::string(i + 1 < 10 ? "0" : "") +
+                               std::to_string(i + 1);
+        node["id"] = id;
+        node["kind"] = "presentation";
+        node["content"] = nlohmann::json::parse(contents[i]);
+        node["fallback_target_id"] = "S_END";
+        nodes.push_back(node);
+    }
+    nlohmann::json terminal = nlohmann::json::object();
+    terminal["id"] = "S_END";
+    terminal["kind"] = "terminal";
+    terminal["ending_id"] = "END_CHAIN";
+    nodes.push_back(terminal);
+    doc["nodes"] = nodes;
+
+    nlohmann::json edges = nlohmann::json::array();
+    for (size_t i = 0; i < contents.size(); ++i) {
+        nlohmann::json edge = nlohmann::json::object();
+        const std::string src = "S_" + std::string(i + 1 < 10 ? "0" : "") +
+                                std::to_string(i + 1);
+        const std::string dst = (i + 1 < contents.size())
+            ? "S_" + std::string(i + 2 < 10 ? "0" : "") + std::to_string(i + 2)
+            : "S_END";
+        edge["id"] = "e_" + std::to_string(i + 1);
+        edge["source_id"] = src;
+        edge["target_id"] = dst;
+        edge["mode"] = "choice";
+        edge["label"] = std::to_string(i + 1);
+        edges.push_back(edge);
+    }
+    doc["edges"] = edges;
+
+    Graph graph;
+    CHECK(LoadGraph(doc.dump(), graph) == Status::Ok);
+    return graph;
+}
+
 // 固定字宽回调：UTF-8 字符串按字节数 * 10 返回像素宽（测试文本全 ASCII）
 int FixedMeasure(const std::string &text, void *) {
     return static_cast<int>(text.size()) * 10;
@@ -312,4 +361,132 @@ TEST(stage_cue_advance_time_fires_after_ms) {
     stage.advanceTime(60);
     CHECK(plays.ids.size() == 1);
     CHECK(plays.ids[0] == "se_timer");
+}
+
+TEST(stage_snapshot_background_sticky_and_switch) {
+    Graph graph = MakeChoiceChain({
+        "{\"scene\":{\"background\":{\"assetId\":\"bg_A\"}},\"dialogue\":{\"text\":\"a\"}}",
+        "{\"dialogue\":{\"text\":\"b\"}}",
+        "{\"scene\":{\"background\":{\"assetId\":\"bg_B\"}},\"dialogue\":{\"text\":\"c\"}}"
+    });
+    PlayRecord plays;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays);
+
+    CHECK(stage.load(graph));
+    CHECK(stage.kind() == StepResult::Kind::NeedChoice);
+    CHECK(stage.nodeId() == "S_01");
+    CHECK(stage.presentation().background_asset_id == "bg_A");
+
+    // 节点 2 未声明背景：保持 bg_A
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_02");
+    CHECK(stage.presentation().background_asset_id == "bg_A");
+
+    // 节点 3 声明新背景：切换为 bg_B
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_03");
+    CHECK(stage.presentation().background_asset_id == "bg_B");
+}
+
+TEST(stage_snapshot_cg_and_characters_merge) {
+    Graph graph = MakeChoiceChain({
+        "{\"scene\":{\"cg\":{\"assetId\":\"cg_A\"},"
+        "\"characters\":[{\"slot\":\"A\",\"actorId\":\"x\"}]},\"dialogue\":{\"text\":\"a\"}}",
+        "{\"scene\":{\"characters\":[{\"slot\":\"B\",\"actorId\":\"y\"}]},"
+        "\"dialogue\":{\"text\":\"b\"}}"
+    });
+    PlayRecord plays;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays);
+
+    CHECK(stage.load(graph));
+    CHECK(stage.presentation().cg_asset_id == "cg_A");
+    CHECK(stage.presentation().characters.size() == 1);
+
+    // 节点 2 无 cg 声明：cg 保持；角色按 slot 追加，既有顺序不变
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_02");
+    CHECK(stage.presentation().cg_asset_id == "cg_A");
+    CHECK(stage.presentation().characters.size() == 2);
+    if (stage.presentation().characters.size() == 2) {
+        CHECK(stage.presentation().characters[0].slot == "A");
+        CHECK(stage.presentation().characters[0].actor_id == "x");
+        CHECK(stage.presentation().characters[1].slot == "B");
+        CHECK(stage.presentation().characters[1].actor_id == "y");
+    }
+}
+
+TEST(stage_snapshot_bgm_policy_play_continue_stop) {
+    Graph graph = MakeChoiceChain({
+        "{\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_A\","
+        "\"fadeMs\":500,\"loop\":true}},\"dialogue\":{\"text\":\"a\"}}",
+        "{\"audio\":{\"bgm\":{\"policy\":\"continue\"}},\"dialogue\":{\"text\":\"b\"}}",
+        "{\"audio\":{\"bgm\":{\"policy\":\"stop\"}},\"dialogue\":{\"text\":\"c\"}}"
+    });
+    PlayRecord plays;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays);
+
+    CHECK(stage.load(graph));
+    CHECK(stage.presentation().bgm_active);
+    CHECK(stage.presentation().bgm_asset_id == "bgm_A");
+    CHECK(stage.presentation().bgm_fade_ms == 500);
+    CHECK(stage.presentation().bgm_loop);
+
+    // continue：全部保持
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_02");
+    CHECK(stage.presentation().bgm_active);
+    CHECK(stage.presentation().bgm_asset_id == "bgm_A");
+    CHECK(stage.presentation().bgm_fade_ms == 500);
+    CHECK(stage.presentation().bgm_loop);
+
+    // stop：只关 active
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_03");
+    CHECK(!stage.presentation().bgm_active);
+}
+
+TEST(stage_snapshot_unknown_policy_is_noop) {
+    Graph graph = MakeChoiceChain({
+        "{\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_A\"}},"
+        "\"dialogue\":{\"text\":\"a\"}}",
+        "{\"audio\":{\"bgm\":{\"policy\":\"mystery\",\"assetId\":\"bgm_B\"}},"
+        "\"dialogue\":{\"text\":\"b\"}}"
+    });
+    PlayRecord plays;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays);
+
+    CHECK(stage.load(graph));
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_02");
+    // 未知 policy 不改任何字段，也不产生错误
+    CHECK(stage.presentation().bgm_active);
+    CHECK(stage.presentation().bgm_asset_id == "bgm_A");
+    CHECK(stage.error().empty());
+}
+
+TEST(stage_snapshot_one_shot_events_reset_per_node) {
+    Graph graph = MakeChoiceChain({
+        "{\"media\":{\"titleCard\":{\"text\":\"T1\",\"durationMs\":800}},"
+        "\"audio\":{\"voice\":{\"assetId\":\"v1\",\"actorId\":\"a1\"}},"
+        "\"dialogue\":{\"text\":\"a\"}}",
+        "{\"dialogue\":{\"text\":\"b\"}}"
+    });
+    PlayRecord plays;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays);
+
+    CHECK(stage.load(graph));
+    CHECK(stage.presentation().title_card.present);
+    CHECK(stage.presentation().title_card.text == "T1");
+    CHECK(stage.presentation().title_card.duration_ms == 800);
+    CHECK(stage.presentation().voice.present);
+    CHECK(stage.presentation().voice.asset_id == "v1");
+    CHECK(stage.presentation().voice.actor_id == "a1");
+
+    // 节点 2 无 titleCard / voice：一次性字段被清空
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_02");
+    CHECK(!stage.presentation().title_card.present);
+    CHECK(stage.presentation().title_card.text.empty());
+    CHECK(!stage.presentation().voice.present);
+    CHECK(stage.presentation().voice.asset_id.empty());
 }
