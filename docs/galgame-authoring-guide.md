@@ -55,7 +55,7 @@ F:/ai/game_dev-gamepack/  独立游戏包目录（仓库外，不纳入 git）
 
 `Makefile` 里 `SOURCES := source source/core source/manifest source/platform source/gamepack`，`INCLUDES := include source`——核心必须一起编进来，且表现层用 `#include "core/xxx.h"` 引核心头文件。
 
-`romfs/` 整个目录会被打包进 `.nro`。M1 起真实数据已从仓库迁出，`.nro` 不再包含剧本和字体；M5 平台后端完成后才会把游戏包挂到运行时资源根。
+`romfs/` 整个目录会被打包进 `.nro`。M1 起真实数据已从仓库迁出，`.nro` 不再包含剧本和字体；M5 平台后端完成后才会把游戏包挂到运行时资源根。仓库内另有一份只用于验证加载契约的极简样例包 `examples/sample_gamepack/`，见 §10。
 
 ---
 
@@ -678,3 +678,49 @@ if (step.kind == StepResult::Kind::NeedAdvance) {
 ```
 
 `step.choices` 的每一项带 `edge_id` / `label` / `locked_hint` / `selectable`，表现层不需要自己判断条件——核心已经算好了。
+
+---
+
+## 10. 样例资源包（`examples/sample_gamepack/`）
+
+这是仓库内**自包含的极简合规游戏包**，核心用途是反复验证“框架是否仍按契约工作”（host 冒烟测试 + 实机打包）；其目录结构也可作为新作者的最小包结构参考。它**不是游戏内容，也不含可玩的剧本**。真实剧本、图片与字体由其他项目提供：仓库外的独立游戏包目录 `F:/ai/game_dev-gamepack/`，剧本经转换器（在 `H:/code/rea/smjre/`）生成；本仓库只维护框架与这份 fixture。
+
+任何改动若破坏了 manifest schema、资源解析或状态机契约，样例包冒烟应立即失败——这是它的存在意义。
+
+### 10.1 包内目录
+
+```
+examples/sample_gamepack/
+├── manifest.json              title=sample, format_version=1, framework_min=3.1.0
+│                              entry=script/story.graph.json, font=font/sample.otf
+│                              bg_dir=gfx/bg/, audio_dir=audio/, assets 映射三类资源
+├── script/story.graph.json    极小 v3.1 剧本图（5 节点 / 6 边）
+├── font/sample.otf            Noto Sans SC 子集（ASCII U+0020-007E），附 OFL.txt 许可
+├── gfx/bg/sample_bg.png       64x36 纯色占位背景
+└── audio/
+    ├── bgm_sample.wav         0.2 s / 8-bit / 单声道
+    └── se_click.wav           0.05 s / 8-bit / 单声道
+```
+
+字体与占位资源均为再生成所得（见包内 `README.md`），无新增第三方素材版权负担。
+
+### 10.2 覆盖的流程
+
+- **加载契约**：`LoadGamePack` 读 `manifest.json`；`LoadGraphFromPack` 读 `entry` 指向的剧本图；`ResolveAsset` 按 `assets` 映射定位背景与音频。
+- **完整状态机流程**：入口 `presentation`（逐句推进）→ `auto` 边 → `presentation` 选项点（一个可选、一个被 `guard` 锁住并带 `locked_hint`、一个被 `visibility_guard` 隐藏）→ `router`（带 `guard` 的 `auto` 边）→ `presentation` → `terminal`，结算唯一结局 `END_SAMPLE`。`effects` 覆盖 `set_flag` / `add_item`。
+- **数据侧声明**：`content` 里声明了 v3.1 的 `dialogue` / `scene` / `audio` / `media` / `interaction` / `systemFlags` 六块，用于验证解析器能识别这些字段。
+
+### 10.3 边界（M1）
+
+**M1 阶段不真正渲染 scene、也不播放音频。** 解析器能识别上述字段、`cue.h` 的调度也有单测，但表现层并未把 `content.scene` 接到绘制、也没有把 `content.audio` 接到 SDL_mixer：`playSe` 一类调用仍只打日志。样例包验证的是**契约与流程闭环**，不是画面与声音效果。真正的渲染与发声属于后续里程碑，与真实剧本数据一起到位。
+
+### 10.4 验证命令
+
+```bash
+# host 冒烟验证（仓库根目录，需先导出 MSVC INCLUDE/LIB）
+cmake --build tests/build -j 4 && ./tests/build/core_tests.exe
+# Switch 样例包打包（devkitPro MSYS2 shell）
+make clean && make ROMFS=examples/sample_gamepack
+```
+
+`ROMFS` 是命令行覆盖，只影响本次构建；`romfs/` 始终只有 `.gitkeep`，打包后 `git status --short romfs` 应保持为空。样例包内容变化后必须 `make clean && make`，增量 make 会打包旧数据。恢复默认产物用 `make clean && make`。

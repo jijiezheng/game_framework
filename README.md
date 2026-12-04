@@ -19,6 +19,19 @@ bash bootstrap.sh
 make
 ```
 
+## 验证样例包
+
+仓库内的 `examples/sample_gamepack/` 是一个只用于验证加载契约的极简游戏包（详见 `docs/galgame-authoring-guide.md` 的“样例资源包”一节）。两条可重复执行的验证命令：
+
+```bash
+# host 冒烟验证（仓库根目录）
+cmake --build tests/build -j 4 && ./tests/build/core_tests.exe
+# Switch 样例包打包
+make clean && make ROMFS=examples/sample_gamepack
+```
+
+Switch 打包必须走 devkitPro 自己的 MSYS2 shell（见下）。`ROMFS` 只覆盖本次构建的 RomFS 源目录，`romfs/` 仍只保留 `.gitkeep`，构建后工作区保持干净；恢复默认产物只需 `make clean && make`。host 测试需先导出 MSVC 的 `INCLUDE` / `LIB`（cmd 里可直接用 “x64 Native Tools Command Prompt”）。
+
 ## 部署到 Switch
 
 拷贝到 SD 卡：
