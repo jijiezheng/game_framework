@@ -274,6 +274,30 @@ TEST(pack_index_pack_font_resolves_relative_to_pack_root) {
           "romfs:/packs/alpha/font/alpha.otf");
 }
 
+TEST(container_path_resolves_sd_absolute_without_romfs_prefix) {
+    // 解耦部署：容器根可以在 SD 卡，索引/包路径可能是 sdmc: 或 romfs: 绝对 URI。
+    // 绝对 URI 必须原样使用，不能被拼成 romfs:/sdmc:/...。
+    CHECK(shell::ResolveContainerPath("sdmc:/game_dev/", "packs/index.json") ==
+          "sdmc:/game_dev/packs/index.json");
+    CHECK(shell::ResolveContainerPath("sdmc:/game_dev/", "sdmc:/other/manifest.json") ==
+          "sdmc:/other/manifest.json");
+    CHECK(shell::ResolveContainerPath("sdmc:/game_dev/", "romfs:/shared/font.ttf") ==
+          "romfs:/shared/font.ttf");
+    CHECK(shell::ResolveContainerPath("romfs:/", "packs/index.json") ==
+          "romfs:/packs/index.json");
+    CHECK(shell::ResolveContainerPath("sdmc:/game_dev/", "").empty());
+}
+
+TEST(pack_index_pack_font_accepts_sd_absolute_uri) {
+    // ResolvePackFont 只认 romfs: 是解耦回归：sdmc: 绝对字体路径被错误拼到包根下。
+    CHECK(shell::ResolvePackFont("sdmc:/game_dev/packs/a", "sdmc:/shared/font.ttf") ==
+          "sdmc:/shared/font.ttf");
+    CHECK(shell::ResolvePackFont("sdmc:/game_dev/packs/a", "font/a.ttf") ==
+          "sdmc:/game_dev/packs/a/font/a.ttf");
+    CHECK(shell::ResolvePackFont("sdmc:/game_dev/packs/a", "romfs:/shared/font.ttf") ==
+          "romfs:/shared/font.ttf");
+}
+
 TEST(shell_pack_id_from_root_is_stable) {
     const std::string id = shell::PackIdFromRoot("packs/game-a");
     CHECK(id == "packs_game_a");

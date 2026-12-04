@@ -88,14 +88,43 @@ inline std::string ChooseShellFont(const PackIndex &index,
     return fallback_font;
 }
 
+// 绝对路径判定：任何 "scheme:" 前缀（romfs: / sdmc: / ...）都视为绝对 URI。
+// 解耦部署要求容器根可在 SD 卡，不能把 "sdmc:/..." 硬编码成只认 romfs:。
+inline bool HasUriScheme(const std::string &path) {
+    const std::string::size_type colon = path.find(':');
+    if (colon == std::string::npos || colon == 0) {
+        return false;
+    }
+    // scheme 只能是字母（后跟字母/数字/+-.），首个分隔符之前不得出现 '/'
+    for (std::string::size_type i = 0; i < colon; ++i) {
+        const char c = path[i];
+        const bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        const bool digit_or_sep =
+            i > 0 && ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.');
+        if (!alpha && !digit_or_sep) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 相对路径按容器根解析；已带 scheme 的绝对路径原样返回；空串原样返回。
+inline std::string ResolveContainerPath(const std::string &container_root,
+                                        const std::string &entry) {
+    if (entry.empty() || HasUriScheme(entry)) {
+        return entry;
+    }
+    return JoinPath(container_root, entry);
+}
+
 // 包内 manifest.font 相对包根；索引 font 相对容器根，由调用方另行解析。
-// 空字体返回空串；已经是 romfs: 绝对路径时原样返回。
+// 空字体返回空串；任何 scheme: 绝对 URI 原样返回。
 inline std::string ResolvePackFont(const std::string &pack_root,
                                    const std::string &font) {
     if (font.empty()) {
         return std::string();
     }
-    if (font.compare(0, 6, "romfs:") == 0) {
+    if (HasUriScheme(font)) {
         return font;
     }
     return JoinPath(pack_root, font);

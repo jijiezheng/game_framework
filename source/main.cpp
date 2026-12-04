@@ -27,7 +27,9 @@ namespace {
 
 constexpr int kFontSize = 30;
 
-const char *const kContainerRoot = "romfs:/";
+// 容器根可在 SD 卡（解耦部署）或 RomFS（内置样例包）；运行时按存在性探测。
+const char *const kSdContainerRoot = "sdmc:/game_dev/";
+const char *const kRomfsContainerRoot = "romfs:/";
 const char *const kPackIndexRel = "packs/index.json";
 // 单文件 JSON 存储：设置无前缀，游戏数据按 packs/<pack_id>/ 前缀隔离
 
@@ -47,12 +49,24 @@ void runFatal(platform::PlatformBackend &backend, void *renderer, void *font,
     }
 }
 
-// 容器内的相对路径；已经是 romfs: 绝对路径时原样使用
-std::string resolveContainerPath(const std::string &entry) {
-    if (entry.compare(0, 6, "romfs:") == 0) {
-        return entry;
+// 容器内的相对路径；任何 scheme: 绝对 URI 原样使用（sdmc:/romfs:/...）
+std::string resolveContainerPath(const std::string &container_root,
+                                 const std::string &entry) {
+    return shell::ResolveContainerPath(container_root, entry);
+}
+
+// 运行时探测容器根：优先 SD 卡外部游戏包目录（解耦部署），
+// 其 packs/index.json 存在即用；否则回退 RomFS（内置样例包 / 默认构建）。
+std::string chooseContainerRoot(platform::PlatformBackend &backend) {
+    const std::string sd_index = JoinPath(kSdContainerRoot, kPackIndexRel);
+    FILE *probe = std::fopen(sd_index.c_str(), "rb");
+    if (probe != nullptr) {
+        std::fclose(probe);
+        backend.log("G4 PACK_ROOT sdmc:/game_dev/");
+        return kSdContainerRoot;
     }
-    return JoinPath(kContainerRoot, entry);
+    backend.log("G4 PACK_ROOT romfs:/");
+    return kRomfsContainerRoot;
 }
 
 // 存储不可用时顶上来的内存后端：只在本次运行有效，不影响包隔离
@@ -486,9 +500,12 @@ int main(int argc, char **argv) {
     bool startup_failed = false;
     std::string fatal_message;
 
+    // 容器根：SD 卡外部包优先，RomFS 内置包回退；与框架二进制完全解耦
+    const std::string container_root = chooseContainerRoot(backend);
+
     // 包索引是框架启动配置：缺文件 → 单包回退；存在但解析失败 → Fatal
     shell::PackIndex index;
-    const std::string index_path = JoinPath(kContainerRoot, kPackIndexRel);
+    const std::string index_path = JoinPath(container_root, kPackIndexRel);
     bool index_present = false;
     FILE *index_probe = std::fopen(index_path.c_str(), "rb");
     if (index_probe != nullptr) {
@@ -512,10 +529,10 @@ int main(int argc, char **argv) {
         } else {
             std::vector<std::string> roots = index.roots;
             if (!index_present) {
-                roots.push_back(kContainerRoot);
+                roots.push_back(container_root);
             }
             for (size_t i = 0; i < roots.size(); ++i) {
-                const std::string root = resolveContainerPath(roots[i]);
+                const std::string root = resolveContainerPath(container_root, roots[i]);
                 GamePack pack;
                 std::string err;
                 if (!LoadGamePack(root, provider, pack, err)) {
@@ -549,7 +566,7 @@ int main(int argc, char **argv) {
                                                            single_root_font);
     void *font_handle = nullptr;
     if (!chosen_font.empty()) {
-        const std::string font_path = resolveContainerPath(chosen_font);
+        const std::string font_path = resolveContainerPath(container_root, chosen_font);
         font_handle = backend.loadFont(font_path, kFontSize);
         if (font_handle == nullptr) {
             backend.log("G3 FONT_FAIL: shell textless; game entry blocked");
