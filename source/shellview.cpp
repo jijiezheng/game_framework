@@ -48,8 +48,9 @@ void drawFooter(SDL_Renderer *ren, TTF_Font *font, const std::string &text,
 
 } // namespace
 
-ShellViewRenderer::ShellViewRenderer(SDL_Renderer *ren, TTF_Font *font)
-    : mRen(ren), mFont(font) {
+ShellViewRenderer::ShellViewRenderer(void *ren, void *font)
+    : mRen(static_cast<SDL_Renderer *>(ren)),
+      mFont(static_cast<TTF_Font *>(font)) {
 }
 
 void ShellViewRenderer::render(const shell::ShellView &view) {

@@ -8,7 +8,8 @@
 // 字体可以为空：此时 render 只清成纯色（启动/字体全空时不能把空路径喂给 TTF）
 class ShellViewRenderer {
 public:
-    ShellViewRenderer(SDL_Renderer *ren, TTF_Font *font);
+    // ren / font 为平台后端返回的不透明句柄，nullptr 字体仍按只清屏处理
+    ShellViewRenderer(void *ren, void *font);
     void render(const shell::ShellView &view);
 
 private:
