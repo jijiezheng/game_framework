@@ -2,7 +2,8 @@
 
 > 面向：在本仓库框架上开发**新游戏**的剧本作者与工程开发者。
 > 依据：`source/core/` 的实际实现（不是设计稿），所有字段名与行为均可在代码中核对。
-> 最后核对：2026-12-04（Task 4 迁出与入口接线后）。§5 的编译命令与 §5.3、§6 的数据均在本机实测过。
+> 最后核对：2026-12-05（解耦部署真机验收通过后）。§5 的编译命令与 §6 的数据均在本机实测过。
+> 本文只描述契约与数据格式；项目当前状态见 `README.md` 与 `docs/HANDOFF.md`。
 
 **配套文档**：
 
@@ -13,20 +14,20 @@
 
 ## 0. 先看清现状
 
-框架分两层，**只有下层是完整的**：
+框架与游戏包已完全解耦，两层均已完成：
 
 | 层 | 状态 | 说明 |
 | --- | --- | --- |
-| 核心 `source/core/` | ✅ 完成 | 平台无关，110 个 host 单测，aarch64 交叉编译通过 |
-| 表现层 | ⚠️ 实现就绪、数据为空 | `source/vnview.*` 只做黑底白字 + 翻页 + 选项；`source/presentation/content.h` 已能解析 v3.1 的 scene / audio / media / dialogue / interaction / systemFlags 六块，`cue.h` 的字中音效调度也有单测，但**当前剧本没有这些指令**，所以画面和声音都没接上 |
+| 核心 `source/core/` | ✅ 完成 | 平台无关，220 个 host 单测（全仓库合计），aarch64 交叉编译通过 |
+| 表现层 | ✅ 完成 | `source/vnview.*` 逐字/立绘/CG/语音，`source/presentation/` 解析 v3.1 六块并调度 cue、快照恢复、背景淡入/crossfade；真机已确认画面与声音 |
 
-`source/main.cpp` 通过 `LoadGamePack("romfs:/", ...)` 加载游戏包 manifest：剧本入口由 `manifest.entry` 指定，字体由 `manifest.font` 指定，框架侧没有写死剧本名。v1 指令流路线已废弃；`story.json` 只作为遗留脚手架留在独立游戏包目录中，主流程不使用。
+`source/main.cpp` 在运行时探测容器根：优先 `sdmc:/game_dev/`（其 `packs/index.json` 存在即用），否则回退 `romfs:/`；随后通过 `LoadGamePack` 加载 manifest。剧本入口由 `manifest.entry` 指定，字体由 `manifest.font` 指定，框架侧没有写死剧本名。v1 指令流路线已废弃。
 
-真实游戏数据（剧本、图片、字体）**已迁到仓库外的独立游戏包目录** `F:/ai/game_dev-gamepack/`，仓库 `romfs/` 只剩 `.gitkeep`。因此默认 `.nro` 不含游戏数据（M1 迁出时的预期边界）；真实包加载从 M4 起已支持，通过容器根 `packs/index.json` 挂载（§13.1），也可用 `make ROMFS=examples/sample_gamepack` 打入样例包验证（§10、§14）。
+真实游戏数据（剧本、图片、字体、音频）位于独立游戏包，SD 卡部署副本为 `gamepack_sd/game_dev/`（从外部素材重建，见真机清单附 B），仓库 `romfs/` 只有 `.gitkeep`。默认 `.nro` 不含任何游戏数据（纯框架约 10.7 MB）。也可用 `make ROMFS=examples/sample_gamepack` 打入样例包验证（§10、§14）。
 
-**结论**：在迁出之前，框架能编译、能跑、能在实机上翻页和选项，也能走到结局（三种选项策略中「按步数轮换」到达 `NANA_M08`，27 步）。但**瓶颈不在核心，而在「契约数据 → 表现层消费」这条闭环**：解析器已就绪，剧本里却没有 scene / audio 数据。
+**结论**：框架能编译、能跑、能在实机上看到真实背景/立绘、听到 BGM/SE/人声、存档读档并走到结局；解耦部署（换 SD 卡包不改框架）已真机验收通过。
 
-> 剧本文件由转换器频繁重新生成，本文档里的具体数量都标注了实测时间。当前这份（2026-12-04 11:15 实测）是 **694 节点 / 1057 边 / 0 ERROR / 297 WARNING**。
+> 真实剧本由外部转换器生成并频繁更新，本文中的节点/边数量仅为某次实测快照，以实际文件为准。
 
 ---
 
@@ -35,27 +36,30 @@
 ```
 romfs/                    仓库内只保留 .gitkeep；真实数据已迁出
 source/
-  main.cpp               平台初始化 + 主循环；包 root "romfs:/" 在此指定，入口从 manifest 读
-  vnview.h/.cpp          v3.1 表现层：解析 content_raw、翻页、选项
+  main.cpp               平台组装 + 容器根探测 + 主循环（零 SDL/libnx 类型）
+  vnview.h/.cpp          表现层：逐字/立绘/CG/语音、解析 content_raw、翻页、选项
+  shellview.*            标题菜单渲染（可选图片背景）
+  shell/                 pack_index.h scheme 感知路径解析 / shell.h
+  presentation/          content.h / cue.h / stage.h / typewriter.h / background_fade.h …
   assets.* textutil.*    资源加载 / UTF-8 换行与测量
   manifest/              manifest.json 契约解析
-  platform/              资源提供者接口与文件系统实现
+  platform/              PlatformBackend 接口与 Switch 后端实现
   gamepack/              manifest + 资源提供者驱动的包加载
 source/core/             核心（不要在这里放任何剧情/资源名）
 
-F:/ai/game_dev-gamepack/  独立游戏包目录（仓库外，不纳入 git）
-  manifest.json          标题 / 入口 / 字体 / 资源目录 / 版本要求
-  script/
-    story.v31.graph.json v3.1 剧本图（入口由 manifest.entry 指定）
-    story.json           v1 指令流脚本（旧脚手架遗留，主流程已不使用）
-    story.graph.json     v1 剧本图（旧转换产物，保留）
-  gfx/bg/ char/          背景图与立绘
-  font/NotoSansSC.otf    中文字体（表现层用 30px 打开，16.4 MB）
+sd:/game_dev/             独立游戏包（SD 卡部署，可从外部素材重建）
+  packs/index.json        包索引：框架启动配置
+  packs/demo/
+    manifest.json        标题 / 入口 / 字体 / 资源目录 / 版本要求
+    script/story.graph.json  v3.1 剧本图（入口由 manifest.entry 指定）
+    font/sample_zh.ttf    中文字体（覆盖 shell 菜单文案）
+    gfx/bg/ gfx/ch/       背景图与立绘
+    audio/                BGM（WAV 源文件）/ SE / 人声（源文件，无转码）
 ```
 
-`Makefile` 里 `SOURCES := source source/core source/manifest source/platform source/gamepack`，`INCLUDES := include source`——核心必须一起编进来，且表现层用 `#include "core/xxx.h"` 引核心头文件。
+`Makefile` 里 `SOURCES := source source/core source/manifest source/platform source/gamepack`，`INCLUDES := include source`——核心必须一起编进来，且表现层用 `#include "core/xxx.h"` 引核心头文件。`source/shell/` 与 `source/presentation/` 均为 header-only，通过 include 路径引用，不单列源码目录。
 
-`romfs/` 整个目录会被打包进 `.nro`。M1 起真实数据已从仓库迁出，`.nro` 不再包含剧本和字体；从 M4 起真实包可通过容器根 `packs/index.json` 挂到运行时资源根（§13.1），样例包可用 `make ROMFS=examples/sample_gamepack` 打包验证（§10、§14）。仓库内另有一份只用于验证加载契约的极简样例包 `examples/sample_gamepack/`，见 §10。
+`romfs/` 整个目录会被打包进 `.nro`，当前只有 `.gitkeep`，因此默认 `.nro` 不含游戏数据。真实包通过 `sdmc:/game_dev/packs/index.json` 挂到运行时资源根（§13.1）；样例包可用 `make ROMFS=examples/sample_gamepack` 打包验证（§10、§14）。仓库内另有一份只用于验证加载契约的极简样例包 `examples/sample_gamepack/`，见 §10。
 
 ---
 
@@ -370,7 +374,7 @@ JSON 文件用 **UTF-8 无 BOM**。带 BOM 会让 `json::parse` 在部分实现�
 ⚠️ **当前状态（2026-12-04 11:56 实测）**：`tools/graph_check/` 目录**已从仓库移除**，`tests/CMakeLists.txt` 里也没有 graph_check target。仓库里只剩一个编好的 `tests/build/graph_check.exe`，可以直接跑：
 
 ```bash
-./tests/build/graph_check.exe F:/ai/game_dev-gamepack/script/story.v31.graph.json
+./tests/build/graph_check.exe gamepack_sd/game_dev/packs/demo/script/story.graph.json
 ```
 
 它是用旧版加载器编的，但校验规则与当前一致（实测 **0 errors / 237 warnings**）。要重建校验器，需要先把 `tools/graph_check/main.cpp` 和对应 CMake 配置加回来；下面是当时的构建方式，供恢复时参考。
@@ -380,7 +384,7 @@ JSON 文件用 **UTF-8 无 BOM**。带 BOM 会让 `json::parse` 在部分实现�
 ```bash
 cmake -S tools/graph_check -B tools/graph_check/build -G Ninja
 cmake --build tools/graph_check/build
-./tools/graph_check/build/graph_check F:/ai/game_dev-gamepack/script/story.v31.graph.json
+./tools/graph_check/build/graph_check gamepack_sd/game_dev/packs/demo/script/story.graph.json
 ```
 
 > Windows 下如果 CMake 报 `RC Pass 1 ... no such file or directory`，是 `rc.exe` / `mt.exe` 没被找到，
@@ -594,7 +598,7 @@ D2_G00 → D2_J01 → D2_G00 ↺
 
 ## 6. 性能与规模约束
 
-当前剧本实测数据（694 节点 / 1057 边 / 20 结局 / 7.84 MB / 2.9 万行台词）：
+历史实测快照（原始版剧本，694 节点 / 1057 边 / 20 结局 / 7.84 MB / 2.9 万行台词；纯框架拆出后实际包体以当前文件为准）：
 
 | 环节 | 实测 / 现状 | 风险 |
 | --- | --- | --- |
@@ -694,7 +698,7 @@ if (step.kind == StepResult::Kind::NeedAdvance) {
 
 ## 10. 样例资源包（`examples/sample_gamepack/`）
 
-这是仓库内**自包含的极简合规游戏包**，核心用途是反复验证“框架是否仍按契约工作”（host 冒烟测试 + 实机打包）；其目录结构也可作为新作者的最小包结构参考。它**不是游戏内容，也不含可玩的剧本**。真实剧本、图片与字体由其他项目提供：仓库外的独立游戏包目录 `F:/ai/game_dev-gamepack/`，剧本经转换器（在 `H:/code/rea/smjre/`）生成；本仓库只维护框架与这份 fixture。
+这是仓库内**自包含的极简合规游戏包**，核心用途是反复验证“框架是否仍按契约工作”（host 冒烟测试 + 实机打包）；其目录结构也可作为新作者的最小包结构参考。它**不是游戏内容，也不含可玩的剧本**。真实剧本、图片、字体与音频由其他项目提供：外部转换器在 `H:/code/rea/smjre/`，SD 卡部署副本为 `gamepack_sd/game_dev/`（可从外部素材重建，见真机清单附 B）；本仓库只维护框架与这份 fixture。
 
 任何改动若破坏了 manifest schema、资源解析或状态机契约，样例包冒烟应立即失败——这是它的存在意义。
 
