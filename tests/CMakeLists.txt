@@ -26,6 +26,7 @@ add_executable(core_tests
     test_manager.cpp
     test_integration.cpp
     test_manifest.cpp
+    test_resource_provider.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/state.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/diag.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/guard.cpp
@@ -34,6 +35,7 @@ add_executable(core_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/machine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/core/manager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/manifest/manifest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../source/platform/filesystem_provider.cpp
 )
 
 target_include_directories(core_tests PRIVATE
