@@ -8,6 +8,8 @@
 #include "test_typewriter.cpp"
 // 语音回调契约单测必须在 test_stage.cpp 之后以复用其 helper
 #include "test_voice_contract.cpp"
+// 存档读取 + 恢复静默端到端单测同样复用上述 helper，必须在其后并入
+#include "test_restore_roundtrip.cpp"
 // 背景过渡纯逻辑单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_background_fade.cpp"
 // 样例包单测同样并入本翻译单元，不新增 CMake 源文件
