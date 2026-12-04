@@ -11,6 +11,7 @@ namespace {
 
 const char *kStorePath = "tests/build/save_backend_test.json";
 const char *kBadPath = "tests/build/no_such_dir_for_save_backend/save.json";
+const char *kDirPath = "tests/build";  // 已存在但不可作为存储文件打开
 
 } // namespace
 
@@ -71,4 +72,13 @@ TEST(file_backend_bad_path_reports_error) {
     std::remove(kBadPath);
     FileSaveBackend backend(kBadPath, "");
     CHECK(backend.Save("global", "x") != Status::Ok);
+}
+
+TEST(file_backend_unreadable_store_returns_error) {
+    FileSaveBackend backend(kDirPath, "");
+    std::string out = "stale";
+    CHECK(backend.Load("global", out) == Status::InvalidSessionState);
+    CHECK(out == "stale");
+    bool exists = true;
+    CHECK(backend.Exists("global", exists) == Status::InvalidSessionState);
 }

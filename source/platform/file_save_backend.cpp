@@ -3,8 +3,10 @@
 
 #include <json.hpp>
 
+#include <cerrno>
 #include <fstream>
 #include <iterator>
+#include <sys/stat.h>
 
 namespace {
 
@@ -13,13 +15,26 @@ using json = nlohmann::json;
 // Status 枚举已冻结，没有独立的 IO 错误码：读取/写入失败统一按“存储不可用”上报
 const Status kStorageError = Status::InvalidSessionState;
 
-// 读取整个存储文件并解析为对象；文件不存在视为空存储
+// 读取整个存储文件并解析为对象；只有路径确实不存在时才视为空存储
 Status ReadStore(const std::string &path, json &out) {
     out = json::object();
+    // ifstream 打不开时无法区分“不存在”与“存在但不可读”，先用 stat 判定存在性：
+    // 目录、权限不足、共享锁等场景必须上报 IO 错误，不能让 Load 误报 NodeNotFound
+#if defined(_WIN32)
+    struct _stat info;
+    const int stat_result = _stat(path.c_str(), &info);
+#else
+    struct stat info;
+    const int stat_result = stat(path.c_str(), &info);
+#endif
+    if (stat_result != 0) {
+        // 仅 ENOENT（路径确不存在）算空存储；其它 stat 失败按 IO 错误上报
+        return errno == ENOENT ? Status::Ok : kStorageError;
+    }
+
     std::ifstream in(path.c_str(), std::ios::binary);
     if (!in.is_open()) {
-        // 文件不存在即空存储；C++11 无法从 ifstream 区分权限等其它打开失败
-        return Status::Ok;
+        return kStorageError;
     }
     const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (in.bad()) {
