@@ -14,6 +14,8 @@
 #include "test_block_lines.cpp"
 // Stage 行游标接入单测同样并入本翻译单元，复用 test_stage.cpp 的 helper
 #include "test_line_cursor.cpp"
+// 句级事件 / 分段静默 / 恢复定位单测复用上述 helper，必须在其后并入
+#include "test_line_cursor_restore.cpp"
 // 背景过渡纯逻辑单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_background_fade.cpp"
 // 样例包字体覆盖度单测同样并入本翻译单元，不新增 CMake 源文件

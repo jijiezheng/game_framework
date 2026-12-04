@@ -8,7 +8,9 @@
 #pragma once
 #include <json.hpp>
 
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -92,6 +94,19 @@ struct MediaView {
     TitleCardSpec title_card;
 };
 
+// 句级事件：line 是 dialogue.lineEvents 声明的 0 基逻辑行号。
+// 三种载荷都是可选的；缺省的 present 标记为 false，调用方按需消费。
+struct LineEventView {
+    long long line = -1;
+    std::vector<SeCue> se_list;
+    bool voice_present = false;
+    VoiceSpec voice;
+    bool bgm_present = false;
+    BgmSpec bgm;
+    bool cg_present = false;
+    std::string cg_asset_id;
+};
+
 struct DialogueView {
     std::string speaker;
     std::string speaker_id;
@@ -99,6 +114,7 @@ struct DialogueView {
     std::string pacing_type;
     long long auto_delay_ms = -1;
     bool present = false;
+    std::vector<LineEventView> line_events;
 };
 
 struct InteractionView {
@@ -288,33 +304,93 @@ inline SeCue parseSeCue(const json &item) {
     return cue;
 }
 
+// 节点级与句级共用同一组子解析器；line 只影响 SeCue 的归属行。
+inline BgmSpec parseBgmSpec(const json &audio) {
+    BgmSpec out;
+    const json *bgm = member(audio, "bgm");
+    if (bgm != nullptr && bgm->is_object()) {
+        out.present = true;
+        out.policy = detail::str(*bgm, "policy");
+        out.asset_id = detail::str(*bgm, "assetId");
+        out.fade_ms = detail::integer(*bgm, "fadeMs");
+        out.loop = detail::boolean(*bgm, "loop", true);
+    }
+    return out;
+}
+
+inline VoiceSpec parseVoiceSpec(const json &audio) {
+    VoiceSpec out;
+    const json *voice = member(audio, "voice");
+    if (voice != nullptr && voice->is_object()) {
+        out.present = true;
+        out.asset_id = detail::str(*voice, "assetId");
+        out.actor_id = detail::str(*voice, "actorId");
+        out.interrupt_previous = detail::boolean(*voice, "interruptPrevious", true);
+    }
+    return out;
+}
+
+inline std::vector<SeCue> parseSeList(const json &audio, long long line = -1) {
+    std::vector<SeCue> out;
+    const json *list = member(audio, "seList");
+    if (list == nullptr || !list->is_array()) {
+        return out;
+    }
+    for (size_t i = 0; i < list->size(); ++i) {
+        if (!(*list)[i].is_object()) {
+            continue;
+        }
+        SeCue cue = parseSeCue((*list)[i]);
+        cue.line = line;
+        out.push_back(cue);
+    }
+    return out;
+}
+
 inline AudioView parseAudio(const json &root) {
     AudioView out;
     const json *audio = member(root, "audio");
     if (audio == nullptr || !audio->is_object()) {
         return out;
     }
-    const json *bgm = member(*audio, "bgm");
-    if (bgm != nullptr && bgm->is_object()) {
-        out.bgm.present = true;
-        out.bgm.policy = detail::str(*bgm, "policy");
-        out.bgm.asset_id = detail::str(*bgm, "assetId");
-        out.bgm.fade_ms = detail::integer(*bgm, "fadeMs");
-        out.bgm.loop = detail::boolean(*bgm, "loop", true);
+    out.bgm = parseBgmSpec(*audio);
+    out.voice = parseVoiceSpec(*audio);
+    out.se_list = parseSeList(*audio);
+    return out;
+}
+
+// lineEvents 元素：line 非法/缺失则整条静默跳过；未知键忽略。
+inline bool parseLineEventLine(const json &item, long long &out) {
+    const json *value = member(item, "line");
+    if (value == nullptr || !value->is_number()) {
+        return false;
     }
-    const json *voice = member(*audio, "voice");
-    if (voice != nullptr && voice->is_object()) {
-        out.voice.present = true;
-        out.voice.asset_id = detail::str(*voice, "assetId");
-        out.voice.actor_id = detail::str(*voice, "actorId");
-        out.voice.interrupt_previous = detail::boolean(*voice, "interruptPrevious", true);
+    const double n = value->get<double>();
+    if (!std::isfinite(n) || n < 0.0 ||
+        n >= static_cast<double>(std::numeric_limits<long long>::max())) {
+        return false;
     }
-    const json *list = member(*audio, "seList");
-    if (list != nullptr && list->is_array()) {
-        for (size_t i = 0; i < list->size(); ++i) {
-            if ((*list)[i].is_object()) {
-                out.se_list.push_back(parseSeCue((*list)[i]));
-            }
+    out = static_cast<long long>(n);
+    return true;
+}
+
+inline LineEventView parseLineEvent(const json &item, long long line) {
+    LineEventView out;
+    out.line = line;
+    const json *audio = member(item, "audio");
+    if (audio != nullptr && audio->is_object()) {
+        out.se_list = parseSeList(*audio, line);
+        out.bgm = parseBgmSpec(*audio);
+        out.bgm_present = out.bgm.present;
+        out.voice = parseVoiceSpec(*audio);
+        out.voice_present = out.voice.present;
+    }
+    const json *scene = member(item, "scene");
+    if (scene != nullptr && scene->is_object()) {
+        const json *cg = member(*scene, "cg");
+        if (cg != nullptr && cg->is_object()) {
+            out.cg_present = true;
+            out.cg_asset_id = detail::str(*cg, "assetId");
         }
     }
     return out;
@@ -358,6 +434,20 @@ inline DialogueView parseDialogue(const json &root) {
             const json *delay = member(*pacing, "autoDelayMs");
             if (delay != nullptr && delay->is_number()) {
                 out.auto_delay_ms = static_cast<long long>(delay->get<double>());
+            }
+        }
+        const json *events = member(*dialogue, "lineEvents");
+        if (events != nullptr && events->is_array()) {
+            for (size_t i = 0; i < events->size(); ++i) {
+                const json &item = (*events)[i];
+                if (!item.is_object()) {
+                    continue;
+                }
+                long long line = -1;
+                if (!parseLineEventLine(item, line)) {
+                    continue;
+                }
+                out.line_events.push_back(parseLineEvent(item, line));
             }
         }
         return out;

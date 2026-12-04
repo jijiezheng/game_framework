@@ -241,6 +241,12 @@ bool VnView::onAfterRestore(const StepResult &step) {
     mFadeFromAssetId.clear();
     mBackgroundAssetId = mStage.presentation().background_asset_id;
     mLastVisualNodeId = mStage.nodeId();
+    // 恢复页由行游标定位，打字机必须先按该页重配，再全显；否则下一帧
+    // update() 会用旧页的基线重新 configure，把全显状态清掉。
+    mTypewriter.configure(presentation::PageCharCount(
+        mStage.displayLines(), mStage.page(), mStage.pageSize()));
+    mLastNodeId = mStage.nodeId();
+    mLastPage = mStage.page();
     revealAllText();
     return true;
 }

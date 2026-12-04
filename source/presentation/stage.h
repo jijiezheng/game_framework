@@ -11,7 +11,9 @@
 #include "presentation/content.h"
 #include "presentation/cue.h"
 
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -87,6 +89,17 @@ inline std::size_t Utf8CharBytes(unsigned char lead) {
         return 4;
     }
     return 1;
+}
+
+// 把 context 里的 Number 安全转成行下标：NaN/inf/负数/溢出一律拒绝，
+// 调用方据此回退到 0；避免直接 static_cast 造成未定义行为。
+inline bool NumberToLineIndex(double value, std::size_t &out) {
+    if (!(value >= 0.0) || !std::isfinite(value) ||
+        !(value < static_cast<double>(std::numeric_limits<std::size_t>::max()))) {
+        return false;
+    }
+    out = static_cast<std::size_t>(value);
+    return true;
 }
 
 } // namespace detail
@@ -176,14 +189,41 @@ public:
         mPresentation = replaySnapshot(*mSession.graph, step.final_state.history);
         // 重演已装配持续字段；再用本节点 content 覆盖一次性事件与 node_id
         accumulateSnapshot(mContent);
-        mCues.configure(mContent.audio.se_list, mPlay, mPlayContext);
-        mCues.markAllTriggeredSilently();
-        mPage = 0;
         mChoiceIndex = 0;
         mPageSize = (mStep.kind == StepResult::Kind::NeedChoice)
                         ? mLayout.choice_body_lines
                         : mLayout.body_lines;
         buildDisplay();
+
+        // 快照里的行游标只在 node_id 绑定匹配时有效；非法数值一律回退到 0
+        std::size_t cursor = 0;
+        std::map<std::string, Value>::const_iterator node =
+            mSession.state.context.find(LineCursorNodeKey());
+        if (node != mSession.state.context.end() &&
+            node->second.type == Value::Type::String &&
+            node->second.str == step.node_id) {
+            std::map<std::string, Value>::const_iterator index =
+                mSession.state.context.find(LineCursorIndexKey());
+            if (index != mSession.state.context.end() &&
+                index->second.type == Value::Type::Number) {
+                std::size_t parsed = 0;
+                if (detail::NumberToLineIndex(index->second.num, parsed)) {
+                    cursor = parsed;
+                }
+            }
+        }
+        cursor = ClampLineCursor(cursor, mLineStarts.size());
+        mPage = LineToPage(mLineStarts, cursor, mPageSize);
+        if (mPage >= pageCount()) {
+            mPage = pageCount() - 1;
+        }
+
+        // 分段静默：节点级 + 已过行（含当前行）静默标记，后续行保持未触发。
+        const std::vector<SeCue> cues = collectCuesForLine();
+        mCues.configure(cues, mPlay, mPlayContext);
+        mCues.setCurrentLine(static_cast<long long>(cursor));
+        mCues.markTriggeredSilentlyBeforeLine(static_cast<long long>(cursor));
+        writeLineCursor(cursor);
         mFinished = false;
         mError.clear();
         return true;
@@ -214,7 +254,7 @@ public:
             if (input == StageInput::Advance) {
                 if (!onLastPage()) {
                     ++mPage;
-                    syncLineCursorFromPage();
+                    syncLineCursorFromPageAndNotify();
                     return true;
                 }
                 mCues.onInstantReveal(false);
@@ -223,7 +263,7 @@ public:
             if (input == StageInput::SkipToEnd) {
                 mCues.onInstantReveal(true);
                 mPage = pageCount() - 1;
-                writeLineCursor(lineCount() ? lineCount() - 1 : 0);
+                setLineCursorAndNotify(lineCount() ? lineCount() - 1 : 0);
                 return true;
             }
             return false;
@@ -241,13 +281,13 @@ public:
             if (input == StageInput::SkipToEnd) {
                 mCues.onInstantReveal(true);
                 mPage = pageCount() - 1;
-                writeLineCursor(lineCount() ? lineCount() - 1 : 0);
+                setLineCursorAndNotify(lineCount() ? lineCount() - 1 : 0);
                 return true;
             }
             if (input == StageInput::Advance) {
                 if (!onLastPage()) {
                     ++mPage;
-                    syncLineCursorFromPage();
+                    syncLineCursorFromPageAndNotify();
                     return true;
                 }
                 if (mChoiceIndex < 0 ||
@@ -312,9 +352,11 @@ public:
         std::map<std::string, Value>::const_iterator index =
             mSession.state.context.find(LineCursorIndexKey());
         if (index != mSession.state.context.end() &&
-            index->second.type == Value::Type::Number &&
-            index->second.num > 0.0) {
-            cursor = static_cast<std::size_t>(index->second.num);
+            index->second.type == Value::Type::Number) {
+            std::size_t parsed = 0;
+            if (detail::NumberToLineIndex(index->second.num, parsed)) {
+                cursor = parsed;
+            }
         }
         return ClampLineCursor(cursor, lineCount());
     }
@@ -452,7 +494,7 @@ private:
         if (voice.present && mPlayVoice != nullptr) {
             mPlayVoice(voice.asset_id, voice.interrupt_previous, mVoiceContext);
         }
-        mCues.configure(mContent.audio.se_list, mPlay, mPlayContext);
+        mCues.configure(collectCuesForLine(), mPlay, mPlayContext);
         mCues.onEnter();
         mPage = 0;
         mChoiceIndex = 0;
@@ -462,7 +504,22 @@ private:
                         : mLayout.body_lines;
         buildDisplay();
         writeLineCursor(0);
+        mCues.onLineEntered(0);
         return true;
+    }
+
+    // 节点级 cue 在前，句级 cue 按 lineEvents 解析顺序追加；行号已在解析时写入。
+    std::vector<SeCue> collectCuesForLine() const {
+        std::vector<SeCue> out = mContent.audio.se_list;
+        for (size_t i = 0; i < out.size(); ++i) {
+            out[i].line = -1;
+        }
+        for (size_t i = 0; i < mContent.dialogue.line_events.size(); ++i) {
+            const std::vector<SeCue> &line_cues =
+                mContent.dialogue.line_events[i].se_list;
+            out.insert(out.end(), line_cues.begin(), line_cues.end());
+        }
+        return out;
     }
 
     // 按 \n 断段，再按测宽回调把每段切成不超过 text_width 的行；
@@ -518,13 +575,23 @@ private:
             Value(Value::Type::Number, false, static_cast<double>(clamped), "");
     }
 
+    // 写游标并在逻辑行真的变化时通知 cue 调度；同页内重复调用不会重播句级事件
+    void setLineCursorAndNotify(std::size_t cursor) {
+        const std::size_t before = lineCursor();
+        writeLineCursor(cursor);
+        const std::size_t after = lineCursor();
+        if (after != before) {
+            mCues.onLineEntered(static_cast<long long>(after));
+        }
+    }
+
     // 由当前显示页首行反推逻辑行号；空文本节点写 0
-    void syncLineCursorFromPage() {
+    void syncLineCursorFromPageAndNotify() {
         if (mLineStarts.empty()) {
-            writeLineCursor(0);
+            setLineCursorAndNotify(0);
             return;
         }
-        writeLineCursor(PageToLine(mLineStarts, mPage * mPageSize));
+        setLineCursorAndNotify(PageToLine(mLineStarts, mPage * mPageSize));
     }
 
     StageLayout mLayout;
