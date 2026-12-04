@@ -10,6 +10,8 @@
 #include "test_file_save_backend.cpp"
 // 平台无关 Shell 状态机单测同样并入本翻译单元
 #include "test_shell.cpp"
+// 平台无关阅读节奏单测同样并入本翻译单元
+#include "test_reading_pace.cpp"
 #include <algorithm>
 #include <string>
 
