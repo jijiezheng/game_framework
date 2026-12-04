@@ -363,7 +363,7 @@ id 只要全局唯一即可，但**保持可读性**对排查兜底链、死端�
 
 ### 4.2 字体
 
-游戏包 `font/NotoSansSC.otf`（路径由 `manifest.font` 指定），表现层以 **30px** 打开。
+字体由游戏包提供，路径由 `manifest.font` 指定（相对包根，例如样例包的 `font/sample_zh.ttf`），表现层以 **30px** 打开。框架不内置字体；容器索引 `font` → 第一个非空包的 `manifest.font` → 单包回退 `manifest.font` 三级全空时，壳层只画纯色并阻断进入游戏。
 
 - **字体必须覆盖框架菜单文案的字符**（`source/shell/shell.h` 的 `kTitleItems` 及提示文字都是中文：`新游戏/读取/鉴赏/设置/制作人员/退出` 等）。缺字形时 `TTF_RenderUTF8_Blended` 画不出文字，但字体句柄非空，不会触发"无字体纯色"兜底，真机表现为「程序能开、菜单全空」。子集化时务必把菜单字符一起保留；`tests/test_font_coverage.cpp` 会校验样例包字体。
 - 全量 CJK 字体约 10 MB，之前是 `.nro` 体积的主要来源；迁出后它只占游戏包体积。要压体积就做子集化（只保留剧本用到的字符），能降到 1–2 MB。
@@ -882,6 +882,62 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 ### 13.4 `+` 键在游戏中返回标题
 
 菜单中 `+` 与标题页“退出”等价，直接退出应用；游戏中 `+` 改为**返回标题**：提交当前已见 CG 与已读节点，但**不记结局**。正常走到 `Ended` 时才把 `endingId()` 写入全局解锁；主动退出传空结局，因此中途看到的 CG 与已读节点也不会丢。情节结束或返回标题后，Shell 回到标题页并刷新鉴赏数据。
+
+### 13.5 启动声明 `manifest.boot`
+
+`manifest.json` 可声明启动方式：`"boot": "menu"`（默认）或 `"boot": "game"`。
+
+```json
+{ "format_version": 1, "title": "…", "entry": "script/story.graph.json", "boot": "game" }
+```
+
+- `"menu"` 或未声明：选中包后进入框架通用标题页（现有行为）。
+- `"game"`：选中包后**跳过框架通用 Title，直接启动游戏**。它只表达“是否跳过通用 Title”，不指定 LOGO、菜单项或资源；LOGO 第一帧、包内菜单都由包内剧本自己实现。
+- 只接受字符串 `"menu"` / `"game"`；非法值或非字符串按未声明处理，回退 `"menu"`。`format_version` 保持 `1`，旧包不加该字段行为不变。
+- 游戏内按 `+` 返回仍回到通用标题页；`load` 系统动作进入读档菜单（选槽恢复后的返回路径仍到通用标题页），多包换包/设置能力不退化。`quit` 系统动作则直接退出应用，**不经过通用标题页**（见 §13.7）。
+
+### 13.6 包内贴图菜单 `content.menuMap`
+
+当希望包内选项（例如标题页的“新游戏 / 続きから / …”）以贴图按钮呈现时，在**节点 `content` 根**写 `menuMap`（与 `interaction` **同级**，不是 `interaction.menuMap`）：
+
+```json
+"content": {
+  "interaction": { "choiceStyle": "map" },
+  "menuMap": {
+    "mapAssetId": "menu_bg",
+    "focusAssetId": "menu_focus",
+    "items": [
+      { "label": "新游戏", "node": "TITLE", "target": "PROL_A", "rect": [0, 100, 200, 300, 260] },
+      { "label": "続きから", "node": "TITLE", "target": "LOAD",  "rect": [1, 100, 280, 300, 340] }
+    ]
+  }
+}
+```
+
+- `mapAssetId`：菜单底图 `assetId`，必须注册到 `manifest.assets`；绘制时铺满输出。
+- `focusAssetId`：**整屏 1024×768 高亮图**（而非单按钮 sprite），按当前项 `rect` 截取对应区域贴到同一位置；非焦点项不画。
+- `items[].rect`：推荐 5 元素 `[style, x1, y1, x2, y2]`，坐标在 **1024×768 源空间**，按 `lround` 缩放到 1280×720 输出；也兼容 4 元素 `[x, y, w, h]`。其他长度、非整数或超出 `int` 范围的数字会跳过该项；越界矩形按与画面求交收缩尺寸，不平移整块矩形。**`style` 元素当前被忽略**：是否进入贴图模式只由 `interaction.choiceStyle` 决定（`map` / `hotspot_map`），首值仅占位。**显示的选项文字取自 core 的 choice `label`，不是 `menuMap.items[].label`**；`label` / `node` / `target` 只保留在解析视图中供展示与日志，提交的仍是 core 的 `edge_id`。
+- `items` 必须与 core choices **等长**，否则不进入贴图模式。
+- `choiceStyle` 取 `"map"` **或** `"hotspot_map"` 都启用贴图模式。进入贴图模式还需 `menuMap` 有效（`present` 且 items/choices 等长）且 `mapAssetId` 纹理加载成功。
+- **list 回退**：`choiceStyle: "list"` / 未声明、无 `menuMap`、`items` 与 choices 数量不等、`mapAssetId` 为空或纹理加载失败——任一不满足都回退原有黑框文字列表，并写一条**节流**日志；不 Fatal、不空白、正文照常显示。贴图模式不改变提交路径，普通选项仍走 `SubmitPlayerChoice(edge_id)`。
+- `menuMap` 属表现层版本约定，核心不解析、`content` 原样透传，不提升 `format_version`。
+
+### 13.7 系统动作 `interaction.choiceActions`
+
+在 `interaction` 中写字符串数组，与 core `choices` **按 index 对齐**：
+
+```json
+"interaction": {
+  "choiceStyle": "map",
+  "choiceActions": ["", "load", "", "", "quit"]
+}
+```
+
+- 白名单仅 `"load"` / `"quit"`；空串、未知值、越界（数组长度不足）都按**普通选项**处理，走 `SubmitPlayerChoice(edge_id)`。
+- `"load"`：确认该项时**退出当前游戏会话**，打开读档菜单，玩家选槽后以该 slot 重新启动恢复。当前会话**未提交的进度不会自动保存进槽位**（与 `+` 返回标题会提交已见 CG / 已读节点不同）；需要保留进度就先按 `X` 存档。
+- `"quit"`：退出应用。
+- 有动作的选项**不提交 core、不推进状态、不写存档**；`load` / `quit` 由宿主 Shell 处理。
+- `choiceActions` 属表现层版本约定，核心不认识它，不提升 `format_version`；包内 STITLE 的“続きから / ゲーム終了”即分别用 `load` / `quit` 实现。
 
 ---
 

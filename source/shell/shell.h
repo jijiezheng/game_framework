@@ -17,6 +17,7 @@ struct PackDescriptor {
     std::string root;
     std::string title;
     std::string font;
+    std::string boot = "menu";  // "menu" | "game"；"game" 表示启动后直接进游戏
     std::vector<CreditLine> credits;
 };
 
@@ -150,6 +151,7 @@ class Shell {
         view_.settings = settings;
         packs_ = packs;
         selected_pack_root_.clear();
+        pending_start_ = false;
         slot_occupied_[0] = false;
         slot_occupied_[1] = false;
         slot_occupied_[2] = false;
@@ -166,7 +168,13 @@ class Shell {
         }
         if (packs.size() == 1) {
             SelectPack(0);
-            EnterTitle();
+            if (packs[0].boot == "game") {
+                // 跳过标题：必须先选包并进入 Game，再由平台消费待启动动作
+                EnterGame();
+                pending_start_ = true;
+            } else {
+                EnterTitle();
+            }
             return true;
         }
 
@@ -234,6 +242,30 @@ class Shell {
         if (view_.mode == ShellMode::Game) {
             EnterTitle();
         }
+    }
+
+    // 启动声明为 game 时由平台取走一次性 StartGame 动作；取走后标志清空
+    ShellAction consumePendingStart() {
+        ShellAction action;
+        if (!pending_start_) {
+            return action;
+        }
+        pending_start_ = false;
+        action.kind = ShellActionKind::StartGame;
+        action.pack_root = selected_pack_root_;
+        return action;
+    }
+
+    // 仅游戏内有效：打开槽位选择读取菜单，等待 Confirm 产出 LoadGame 动作
+    void enterLoadGame() {
+        if (view_.mode != ShellMode::Game) {
+            return;
+        }
+        view_.mode = ShellMode::LoadGame;
+        RebuildLoadItems();
+        view_.cursor = 0;
+        view_.error.clear();
+        view_.hint = "A: 读取　B: 返回";
     }
 
     // 仅游戏内有效：打开槽位选择保存菜单，等待 Confirm 产出 SaveGame 动作
@@ -408,7 +440,14 @@ class Shell {
             case ShellMode::PackSelect:
                 if (view_.cursor < packs_.size()) {
                     SelectPack(view_.cursor);
-                    EnterTitle();
+                    if (packs_[view_.cursor].boot == "game") {
+                        // 与单包跳过路径一致：先 SelectPack + EnterGame，再交付 StartGame
+                        EnterGame();
+                        action.kind = ShellActionKind::StartGame;
+                        action.pack_root = selected_pack_root_;
+                    } else {
+                        EnterTitle();
+                    }
                 }
                 break;
             case ShellMode::Title:
@@ -499,6 +538,7 @@ class Shell {
     ShellView view_;
     std::vector<PackDescriptor> packs_;
     std::string selected_pack_root_;
+    bool pending_start_ = false;
     bool slot_occupied_[3];
     GlobalState global_;
 };

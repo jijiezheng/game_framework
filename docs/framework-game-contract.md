@@ -37,9 +37,10 @@
 | 字段 | 类型 | 必需 | 含义 |
 | --- | --- | --- | --- |
 | `format_version` | integer | 是 | 本契约的版本号，当前为 `1`。框架据此选择解析路径 |
+| `boot` | string | 否 | 启动声明：可选 `"menu"`（默认）或 `"game"`。`"game"` 表示选中包后跳过框架通用 Title，直接启动游戏；不指定 LOGO、菜单项或资源。`format_version` 保持 `1` |
 | `title` | string | 是 | 游戏显示名，用于框架的游戏选择列表 |
 | `entry` | string | 是 | 剧本图路径，相对游戏包根目录 |
-| `font` | string | 否 | 正文字体路径；缺省时框架用内置字体 |
+| `font` | string | 否 | 正文字体路径，相对游戏包根目录；框架**不内置字体**，字体由游戏包提供 |
 | `bg_dir` | string | 否 | 背景图目录，相对游戏包根目录 |
 | `audio_dir` | string | 否 | 音频目录，相对游戏包根目录 |
 | `framework_min` | string | 否 | 运行本游戏所需的最低框架版本，如 `"3.1.0"` |
@@ -51,9 +52,10 @@
 ```json
 {
   "format_version": 1,
+  "boot": "menu",
   "title": "示例游戏",
   "entry": "script/story.graph.json",
-  "font": "font/NotoSansSC.otf",
+  "font": "font/sample_zh.ttf",
   "bg_dir": "gfx/bg/",
   "audio_dir": "audio/",
   "framework_min": "3.1.0"
@@ -68,6 +70,9 @@
 - 新增字段只能追加，且框架必须忽略不认识的字段——这是向后兼容的前提。
 - `assets` 为语义追加，`format_version` 保持 `1`；旧包缺少该字段时按空映射处理，不报错。
 - `credits` 为语义追加，`format_version` 保持 `1`；旧包缺少该字段时按空数组处理，不报错。
+- `boot` 为语义追加，`format_version` 保持 `1`；只接受 `"menu"` / `"game"`，未声明或非法/非字符串值一律按默认 `"menu"` 处理，行为与改动前一致。
+- `boot: "game"` 的语义仅为“选中包后是否跳过框架通用 Title 直接启动游戏”，不指定 LOGO、菜单项或资源；返回路径仍回到通用 Title。
+- `font` 指向的文件必须随游戏包分发，并覆盖壳层菜单文案的字符；框架不提供内置字体，也不按文件名猜测字体。选择顺序为：容器索引 `font`（相对容器根）→ 第一个非空包的 `manifest.font`（相对包根）→ 单包回退 `manifest.font`；三级全空时壳层只画纯色并阻断进入游戏。
 
 ---
 
@@ -106,6 +111,9 @@ line, jp, zh, off, source_offs
 - 当前表现层把一个 `presentation` 节点演绎为**一个场景块**：块内台词按 `\n` 顺序逐行演绎，`(node_id, 行号)` 唯一定位一句台词。
 - 框架保留 `State.context` 中的 `vn.` 前缀键作为**表现层私有状态**（当前为 `vn.line_node_id` / `vn.line_cursor`）。游戏作者**不得**通过 `set_context` 写该前缀；框架不对其含义作契约承诺，也不因此提升 `format_version`。
 - 句级资源事件 `dialogue.lineEvents[]` 属**表现层版本相关约定**，不属于核心契约；核心继续对 `content` 原样不透明透传。
+- `content.menuMap`（位于 `content` **根**，与 `interaction` 同级，不在 `interaction` 内）与 `interaction.choiceActions` 同属**表现层版本相关约定**，不属于核心契约；核心不解析这两个字段，`content` 继续原样不透明透传，也不因此提升 `format_version`（仍为 `1`）。
+  - `menuMap` 含 `mapAssetId` / `focusAssetId` / `items[]`；`items[].rect` 可为 5 元素 `[style,x1,y1,x2,y2]`（1024×768 源坐标空间，按 `lround` 缩放到 1280×720 输出），也接受 4 元素 `[x,y,w,h]`。
+  - `choiceActions` 为字符串数组，与 core `choices` 按 index 对齐；白名单仅 `"load"` / `"quit"`，未知值按普通选项处理。
 
 ### 3.4 禁止事项
 

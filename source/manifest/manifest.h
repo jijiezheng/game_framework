@@ -25,6 +25,7 @@ struct Manifest {
     std::string bg_dir;
     std::string audio_dir;
     std::string framework_min;
+    std::string boot = "menu";
     std::map<std::string, std::string> assets;
     std::vector<CreditLine> credits;
 };

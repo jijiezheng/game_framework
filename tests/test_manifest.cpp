@@ -114,3 +114,49 @@ TEST(manifest_without_credits_defaults_empty) {
     CHECK(manifest.credits.empty());
     CHECK(manifest.format_version == 1);
 }
+
+TEST(manifest_boot_defaults_to_menu) {
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(kRequiredFields, manifest, error) == ManifestStatus::Ok);
+    CHECK(manifest.boot == "menu");
+}
+
+TEST(manifest_boot_accepts_game) {
+    const char *raw = R"json({
+  "format_version": 1,
+  "title": "fixture",
+  "entry": "script/story.graph.json",
+  "boot": "game"
+})json";
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(raw, manifest, error) == ManifestStatus::Ok);
+    CHECK(manifest.boot == "game");
+}
+
+TEST(manifest_boot_ignores_invalid) {
+    const char *raw = R"json({
+  "format_version": 1,
+  "title": "fixture",
+  "entry": "script/story.graph.json",
+  "boot": "splash"
+})json";
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(raw, manifest, error) == ManifestStatus::Ok);
+    CHECK(manifest.boot == "menu");
+}
+
+TEST(manifest_boot_ignores_non_string) {
+    const char *raw = R"json({
+  "format_version": 1,
+  "title": "fixture",
+  "entry": "script/story.graph.json",
+  "boot": 7
+})json";
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(raw, manifest, error) == ManifestStatus::Ok);
+    CHECK(manifest.boot == "menu");
+}

@@ -56,6 +56,14 @@ shell::PackDescriptor MakePack(const std::string &root, const std::string &title
     return pack;
 }
 
+shell::PackDescriptor MakeBootPack(const std::string &root,
+                                   const std::string &title,
+                                   const std::string &boot) {
+    shell::PackDescriptor pack = MakePack(root, title);
+    pack.boot = boot;
+    return pack;
+}
+
 bool BootOnePack(shell::Shell &shell, std::string &error) {
     std::vector<shell::PackDescriptor> packs;
     packs.push_back(MakePack("packs/alpha", "Alpha"));
@@ -627,4 +635,99 @@ TEST(shell_save_failed_keeps_menu_with_reason) {
     CHECK(ui.view().mode == shell::ShellMode::Game);
     CHECK(ui.view().error.empty());
     CHECK(ui.view().hint.empty());
+}
+
+TEST(shell_boot_game_single_pack_skips_title) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    std::vector<shell::PackDescriptor> packs;
+    packs.push_back(MakeBootPack("packs/alpha", "Alpha", "game"));
+    CHECK(ui.boot(packs, error));
+    CHECK(error.empty());
+    CHECK(ui.view().mode == shell::ShellMode::Game);
+
+    const shell::ShellAction start = ui.consumePendingStart();
+    CHECK(start.kind == shell::ShellActionKind::StartGame);
+    CHECK(start.pack_root == "packs/alpha");
+    CHECK(start.slot == -1);
+    CHECK(ui.consumePendingStart().kind == shell::ShellActionKind::None);
+}
+
+TEST(shell_boot_menu_single_pack_enters_title) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+    CHECK(ui.view().mode == shell::ShellMode::Title);
+    CHECK(ui.consumePendingStart().kind == shell::ShellActionKind::None);
+}
+
+TEST(shell_boot_game_multi_pack_skips_title) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    std::vector<shell::PackDescriptor> packs;
+    packs.push_back(MakePack("packs/alpha", "Alpha"));
+    packs.push_back(MakeBootPack("packs/beta", "Beta", "game"));
+    CHECK(ui.boot(packs, error));
+    CHECK(ui.view().mode == shell::ShellMode::PackSelect);
+
+    ui.handle(shell::ShellInput::Down);
+    const shell::ShellAction start = ui.handle(shell::ShellInput::Confirm);
+    CHECK(start.kind == shell::ShellActionKind::StartGame);
+    CHECK(start.pack_root == "packs/beta");
+    CHECK(start.slot == -1);
+    CHECK(ui.view().mode == shell::ShellMode::Game);
+}
+
+TEST(shell_boot_game_multi_pack_menu_fallback) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    std::vector<shell::PackDescriptor> packs;
+    packs.push_back(MakeBootPack("packs/alpha", "Alpha", "game"));
+    packs.push_back(MakePack("packs/beta", "Beta"));
+    CHECK(ui.boot(packs, error));
+    CHECK(ui.view().mode == shell::ShellMode::PackSelect);
+
+    ui.handle(shell::ShellInput::Down); // 选中第二包（boot=="menu"）
+    const shell::ShellAction action = ui.handle(shell::ShellInput::Confirm);
+    CHECK(action.kind == shell::ShellActionKind::None);
+    CHECK(ui.view().mode == shell::ShellMode::Title);
+}
+
+TEST(shell_enter_load_game_only_in_game_mode) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+    CHECK(ui.view().mode == shell::ShellMode::Title);
+
+    ui.enterLoadGame();
+    CHECK(ui.view().mode == shell::ShellMode::Title);
+
+    CHECK(ui.handle(shell::ShellInput::Confirm).kind == shell::ShellActionKind::StartGame);
+    CHECK(ui.view().mode == shell::ShellMode::Game);
+    ui.enterLoadGame();
+    CHECK(ui.view().mode == shell::ShellMode::LoadGame);
+}
+
+TEST(shell_load_game_action_returns_slot) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+    ui.handle(shell::ShellInput::Confirm); // 新游戏 -> Game
+
+    ui.setSlotOccupancy(true, false, false);
+    ui.enterLoadGame();
+    CHECK(ui.view().mode == shell::ShellMode::LoadGame);
+    CHECK(ui.view().items.size() == 3);
+
+    const shell::ShellAction action = ui.handle(shell::ShellInput::Confirm);
+    CHECK(action.kind == shell::ShellActionKind::LoadGame);
+    CHECK(action.pack_root == "packs/alpha");
+    CHECK(action.slot == 0);
+    CHECK(ui.view().mode == shell::ShellMode::Game);
 }

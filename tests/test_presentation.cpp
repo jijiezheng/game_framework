@@ -4,6 +4,7 @@
 // 避免与既有构建入口冲突（graph_check 也不在该列表里）。
 #include "test_harness.h"
 
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -131,6 +132,91 @@ TEST(presentation_parse_bad_json_is_invalid) {
     const ContentView empty = parseContent(std::string("{}"));
     CHECK(empty.valid);
     CHECK(!empty.dialogue.present && empty.interaction.choice_style == "list");
+}
+
+TEST(presentation_parse_content_root_menu_map) {
+    const std::string raw = R"({"menuMap":{"mapAssetId":"menu_map","focusAssetId":"menu_map_focus","items":[{"label":"A","node":"N","target":"T","rect":[0,715,326,915,366]}]}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.valid);
+    CHECK(view.menu_map.present);
+    CHECK(view.menu_map.map_asset_id == "menu_map");
+    CHECK(view.menu_map.focus_asset_id == "menu_map_focus");
+    CHECK(view.menu_map.items.size() == 1);
+    CHECK(view.menu_map.items[0].label == "A");
+    CHECK(view.menu_map.items[0].node == "N");
+    CHECK(view.menu_map.items[0].target == "T");
+    CHECK(view.menu_map.items[0].rect.size() == 5);
+    CHECK(view.menu_map.items[0].rect[0] == 0);
+    CHECK(view.menu_map.items[0].rect[1] == 715);
+    CHECK(view.menu_map.items[0].rect[2] == 326);
+    CHECK(view.menu_map.items[0].rect[3] == 915);
+    CHECK(view.menu_map.items[0].rect[4] == 366);
+}
+
+TEST(presentation_parse_menu_map_ignores_interaction_scoped) {
+    const std::string raw = R"({"interaction":{"menuMap":{"mapAssetId":"menu_map","items":[{"label":"A","node":"N","target":"T","rect":[0,715,326,915,366]}]}}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.valid);
+    CHECK(view.interaction.present);
+    CHECK(!view.menu_map.present);
+}
+
+TEST(presentation_parse_menu_map_invalid_rect_skips_item) {
+    const std::string raw = R"({"menuMap":{"mapAssetId":"menu_map","items":[{"label":"A","node":"N","target":"T","rect":[0,715,326]}]}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.valid);
+    CHECK(view.menu_map.present);
+    CHECK(view.menu_map.items.empty());
+}
+
+TEST(presentation_parse_menu_map_rect_rejects_out_of_range_numbers) {
+    const std::string raw = R"({"menuMap":{"items":[
+        {"label":"ok","rect":[0,10,20,30,40]},
+        {"label":"too_big_signed","rect":[0,2147483648,0,10,10]},
+        {"label":"too_big_unsigned","rect":[0,18446744073709551615,0,10,10]},
+        {"label":"too_small","rect":[0,-2147483649,0,10,10]},
+        {"label":"fraction","rect":[0,10.5,20,30,40]},
+        {"label":"non_number","rect":[0,"10",20,30,40]},
+        {"label":"ok2","rect":[1,100,200,300,400]}
+    ]}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.valid);
+    CHECK(view.menu_map.present);
+    CHECK(view.menu_map.items.size() == 2);
+    CHECK(view.menu_map.items[0].label == "ok");
+    CHECK(view.menu_map.items[0].rect[1] == 10);
+    CHECK(view.menu_map.items[1].label == "ok2");
+    CHECK(view.menu_map.items[1].rect[4] == 400);
+}
+
+TEST(presentation_parse_menu_map_rect_accepts_int_boundaries) {
+    const std::string raw = R"({"menuMap":{"items":[{"label":"edge","rect":[2147483647,-2147483648,0,10,10]}]}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.valid);
+    CHECK(view.menu_map.items.size() == 1);
+    CHECK(view.menu_map.items[0].rect[0] == std::numeric_limits<int>::max());
+    CHECK(view.menu_map.items[0].rect[1] == std::numeric_limits<int>::min());
+}
+
+TEST(presentation_parse_choice_actions_whitelist) {
+    const std::string raw = R"({"interaction":{"choiceActions":["","load","jump","quit"]}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.valid);
+    CHECK(view.interaction.present);
+    CHECK(view.interaction.choice_actions.size() == 4);
+    CHECK(view.interaction.choice_actions[0] == "");
+    CHECK(view.interaction.choice_actions[1] == "load");
+    CHECK(view.interaction.choice_actions[2] == "jump");
+    CHECK(view.interaction.choice_actions[3] == "quit");
+}
+
+TEST(presentation_choice_style_map_and_hotspot_map) {
+    const ContentView list_view = parseContent(R"({"interaction":{"choiceStyle":"map"}})");
+    CHECK(list_view.valid);
+    CHECK(list_view.interaction.choice_style == "map");
+    const ContentView hotspot_view = parseContent(R"({"interaction":{"choiceStyle":"hotspot_map"}})");
+    CHECK(hotspot_view.valid);
+    CHECK(hotspot_view.interaction.choice_style == "hotspot_map");
 }
 
 TEST(presentation_cue_at_char_triggers_once) {
