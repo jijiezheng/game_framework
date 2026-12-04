@@ -152,6 +152,9 @@ class Shell {
         slot_occupied_[0] = false;
         slot_occupied_[1] = false;
         slot_occupied_[2] = false;
+        // 鉴赏数据按包隔离：重新 boot 不得残留上一个包的全局状态
+        global_ = GlobalState();
+        RebuildGalleryLines();
         error.clear();
 
         if (packs.empty()) {
@@ -194,7 +197,7 @@ class Shell {
                 break;
             case ShellInput::Confirm:
                 if (view_.mode == ShellMode::Settings) {
-                    ToggleAutoAdvance();
+                    ConfirmSetting();
                     break;
                 }
                 return OnConfirm();
@@ -287,6 +290,15 @@ class Shell {
         }
         view_.settings.auto_advance = !view_.settings.auto_advance;
         RefreshSettingsItems();
+    }
+
+    // A 键对数值项按 +1 步进并钳制；仅自动推进项翻转开关
+    void ConfirmSetting() {
+        if (view_.cursor == 3) {
+            ToggleAutoAdvance();
+            return;
+        }
+        AdjustSetting(1);
     }
 
     void SaveSettings() {
@@ -390,6 +402,7 @@ class Shell {
                         view_.mode = ShellMode::Settings;
                         view_.cursor = 0;
                         RefreshSettingsItems();
+                        view_.hint = "A: 数值 +1 / 切换自动推进　B: 保存并返回";
                         break;
                     case 4: // 制作人员
                         view_.mode = ShellMode::Credits;

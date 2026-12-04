@@ -257,6 +257,23 @@ TEST(shell_font_fallback_order) {
     CHECK(shell::ChooseShellFont(index, pack_fonts, "Fallback") == "Fallback");
 }
 
+TEST(pack_index_pack_font_resolves_relative_to_pack_root) {
+    CHECK(shell::ResolvePackFont("romfs:/packs/alpha", "font/alpha.otf") ==
+          "romfs:/packs/alpha/font/alpha.otf");
+    CHECK(shell::ResolvePackFont("romfs:/packs/beta/", "/font/beta.otf") ==
+          "romfs:/packs/beta/font/beta.otf");
+    CHECK(shell::ResolvePackFont("romfs:/packs/alpha", "").empty());
+    CHECK(shell::ResolvePackFont("romfs:/packs/alpha", "romfs:/shared/font.otf") ==
+          "romfs:/shared/font.otf");
+
+    // 索引字体为空时，回退链选中的包字体必须是已按包根解析的路径
+    shell::PackIndex index;
+    std::vector<std::string> pack_fonts;
+    pack_fonts.push_back(shell::ResolvePackFont("romfs:/packs/alpha", "font/alpha.otf"));
+    CHECK(shell::ChooseShellFont(index, pack_fonts, "Fallback") ==
+          "romfs:/packs/alpha/font/alpha.otf");
+}
+
 TEST(shell_pack_id_from_root_is_stable) {
     const std::string id = shell::PackIdFromRoot("packs/game-a");
     CHECK(id == "packs_game_a");
@@ -298,6 +315,34 @@ TEST(shell_settings_defaults_and_clamp) {
     CHECK(!ui.view().settings.auto_advance);
     ui.handle(shell::ShellInput::Confirm);
     CHECK(ui.view().settings.auto_advance);
+}
+
+TEST(shell_settings_confirm_increments_numeric) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+    EnterSettings(ui);
+
+    // A 键在数值项按 +1 步进并钳制，光标不移动
+    ui.handle(shell::ShellInput::Confirm);
+    CHECK(ui.view().settings.text_speed == 2);
+    CHECK(ui.view().cursor == 0);
+    ui.handle(shell::ShellInput::Confirm);
+    CHECK(ui.view().settings.text_speed == 3);
+    ui.handle(shell::ShellInput::Confirm);
+    CHECK(ui.view().settings.text_speed == 3);
+
+    ui.handle(shell::ShellInput::Down);
+    ui.handle(shell::ShellInput::Confirm);
+    CHECK(ui.view().settings.bgm_volume == 90);
+
+    ui.handle(shell::ShellInput::Down);
+    ui.handle(shell::ShellInput::Confirm);
+    CHECK(ui.view().settings.se_volume == 90);
+
+    CHECK(ui.view().hint.find("A:") != std::string::npos);
+    CHECK(ui.view().hint.find("B:") != std::string::npos);
 }
 
 TEST(shell_settings_persist_roundtrip) {
@@ -363,6 +408,37 @@ TEST(shell_gallery_lists_sorted_global_state) {
     CHECK(ui.handle(shell::ShellInput::Confirm).kind == shell::ShellActionKind::None);
     CHECK(ui.view().mode == shell::ShellMode::Gallery);
     CheckSortedGalleryLines(ui.view());
+}
+
+TEST(shell_boot_resets_gallery_between_packs) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+
+    std::vector<shell::PackDescriptor> packs;
+    packs.push_back(MakePack("packs/alpha", "Alpha"));
+    CHECK(ui.boot(packs, error));
+
+    GlobalState global;
+    global.unlocked_endings.insert("A_END");
+    global.seen_cgs.insert("A_CG");
+    global.read_nodes.insert("A_NODE");
+    ui.setGlobalState(global);
+    MoveDown(ui, 2); // 鉴赏
+    CHECK(ui.handle(shell::ShellInput::Confirm).kind == shell::ShellActionKind::None);
+    CHECK(ui.view().mode == shell::ShellMode::Gallery);
+    CHECK(ui.view().gallery_lines.size() == 3);
+    CHECK(ui.view().gallery_lines[0] == "结局: A_END");
+
+    // 同一实例重新 boot 到另一个包：旧包鉴赏数据不得残留
+    packs[0] = MakePack("packs/beta", "Beta");
+    CHECK(ui.boot(packs, error));
+    CHECK(ui.view().mode == shell::ShellMode::Title);
+    CHECK(ui.view().gallery_lines.empty());
+    MoveDown(ui, 2);
+    CHECK(ui.handle(shell::ShellInput::Confirm).kind == shell::ShellActionKind::None);
+    CHECK(ui.view().mode == shell::ShellMode::Gallery);
+    CHECK(ui.view().gallery_lines.empty());
 }
 
 TEST(shell_credits_fallback_and_pack_lines) {

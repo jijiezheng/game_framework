@@ -404,9 +404,13 @@ int main(int argc, char **argv) {
         descriptor.font = packs[i].manifest.font;
         descriptor.credits = packs[i].manifest.credits;
         descriptors.push_back(descriptor);
-        pack_fonts.push_back(descriptor.font);
+        // 包字体按包根解析；索引字体仍由下方 resolveContainerPath 按容器根解析
+        pack_fonts.push_back(shell::ResolvePackFont(packs[i].root, descriptor.font));
     }
-    const std::string single_root_font = packs.empty() ? std::string() : packs[0].manifest.font;
+    const std::string single_root_font = packs.empty()
+                                             ? std::string()
+                                             : shell::ResolvePackFont(packs[0].root,
+                                                                      packs[0].manifest.font);
     const std::string chosen_font = shell::ChooseShellFont(index, pack_fonts,
                                                            single_root_font);
     TTF_Font *font = nullptr;
@@ -414,10 +418,10 @@ int main(int argc, char **argv) {
         const std::string font_path = resolveContainerPath(chosen_font);
         font = loadFont(font_path.c_str(), kFontSize);
         if (font == nullptr) {
-            logStep("G3 FONT_FAIL: continuing without text");
+            logStep("G3 FONT_FAIL: shell textless; game entry blocked");
         }
     } else {
-        logStep("G3 NO_FONT: shell draws solid color only");
+        logStep("G3 NO_FONT: shell draws solid color; game entry blocked");
     }
 
     const bool storage_ok = storageWritable();
@@ -501,7 +505,11 @@ int main(int argc, char **argv) {
                 if (action.kind == shell::ShellActionKind::StartGame ||
                     action.kind == shell::ShellActionKind::LoadGame) {
                     const GamePack *pack = findPack(packs, action.pack_root);
-                    if (pack == nullptr || !game_backend) {
+                    if (font == nullptr) {
+                        // VnView 的测宽 / wrapText 依赖有效字体：无字体不得进入游戏循环
+                        fatal_message = "字体不可用，无法进入游戏";
+                        fatal = true;
+                    } else if (pack == nullptr || !game_backend) {
                         fatal_message = "选中的游戏包不可用";
                         fatal = true;
                     } else if (!runGame(ren, font, &pad, provider, *pack, action.slot,

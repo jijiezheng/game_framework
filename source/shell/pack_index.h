@@ -2,6 +2,8 @@
 #pragma once
 #include <json.hpp>
 
+#include "manifest/manifest.h"
+
 #include <string>
 #include <vector>
 
@@ -84,6 +86,19 @@ inline std::string ChooseShellFont(const PackIndex &index,
         }
     }
     return fallback_font;
+}
+
+// 包内 manifest.font 相对包根；索引 font 相对容器根，由调用方另行解析。
+// 空字体返回空串；已经是 romfs: 绝对路径时原样返回。
+inline std::string ResolvePackFont(const std::string &pack_root,
+                                   const std::string &font) {
+    if (font.empty()) {
+        return std::string();
+    }
+    if (font.compare(0, 6, "romfs:") == 0) {
+        return font;
+    }
+    return JoinPath(pack_root, font);
 }
 
 // 把包根目录映射成稳定 id：非 [A-Za-z0-9_] 字符折叠为 '_'
