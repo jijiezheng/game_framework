@@ -4,7 +4,10 @@
 #include "core/manager.h"
 #include "manifest/manifest.h"
 
+#include <json.hpp>
+
 #include <cstddef>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -61,24 +64,89 @@ inline std::vector<std::string> TitleItems() {
     return std::vector<std::string>(kTitleItems, kTitleItems + kTitleItemCount);
 }
 
-inline std::vector<std::string> LoadItems() {
-    std::vector<std::string> items;
-    items.push_back("槽位 1");
-    items.push_back("槽位 2");
-    items.push_back("槽位 3");
-    return items;
+// 设置 JSON 的读写辅助。为避免与 pack_index.h 的 detail::FindMember 冲突，使用独立命名。
+using SettingsJson = nlohmann::json;
+
+inline const SettingsJson *FindSettingMember(const SettingsJson &obj, const char *key) {
+    if (!obj.is_object()) {
+        return nullptr;
+    }
+    SettingsJson::const_iterator it = obj.find(key);
+    if (it == obj.end()) {
+        return nullptr;
+    }
+    return &(*it);
+}
+
+inline int ClampInt(int value, int lo, int hi) {
+    return value < lo ? lo : (value > hi ? hi : value);
+}
+
+inline int ReadClampedInt(const SettingsJson *node, int lo, int hi, int fallback) {
+    if (node == nullptr || !node->is_number_integer()) {
+        return fallback;
+    }
+    if (*node < SettingsJson(lo)) {
+        return lo;
+    }
+    if (*node > SettingsJson(hi)) {
+        return hi;
+    }
+    return node->get<int>();
+}
+
+// 读取失败（缺键、损坏、字段类型不符）一律返回默认值，不回写后端
+inline ShellSettings LoadSettings(SaveBackend &backend) {
+    ShellSettings settings;
+    std::string raw;
+    if (backend.Load("settings", raw) != Status::Ok) {
+        return settings;
+    }
+    const SettingsJson doc = SettingsJson::parse(raw, nullptr, false);
+    if (doc.is_discarded() || !doc.is_object()) {
+        return settings;
+    }
+    if (const SettingsJson *node = FindSettingMember(doc, "text_speed")) {
+        settings.text_speed = ReadClampedInt(node, 0, 3, settings.text_speed);
+    }
+    if (const SettingsJson *node = FindSettingMember(doc, "bgm_volume")) {
+        settings.bgm_volume = ReadClampedInt(node, 0, 100, settings.bgm_volume);
+    }
+    if (const SettingsJson *node = FindSettingMember(doc, "se_volume")) {
+        settings.se_volume = ReadClampedInt(node, 0, 100, settings.se_volume);
+    }
+    if (const SettingsJson *node = FindSettingMember(doc, "auto_advance")) {
+        if (node->is_boolean()) {
+            settings.auto_advance = node->get<bool>();
+        }
+    }
+    return settings;
+}
+
+inline std::string DumpSettings(const ShellSettings &settings) {
+    SettingsJson doc;
+    doc["text_speed"] = settings.text_speed;
+    doc["bgm_volume"] = settings.bgm_volume;
+    doc["se_volume"] = settings.se_volume;
+    doc["auto_advance"] = settings.auto_advance;
+    return doc.dump();
 }
 
 } // namespace detail
 
 class Shell {
   public:
-    // 设置持久化由后续扩展 Shell 的任务接入；本任务只持有后端引用并给出默认值。
     explicit Shell(SaveBackend &settings_backend)
-        : backend_(settings_backend) {}
+        : backend_(settings_backend) {
+        view_.settings = detail::LoadSettings(backend_);
+        RefreshSettingsItems();
+    }
 
     bool boot(const std::vector<PackDescriptor> &packs, std::string &error) {
+        // boot 重置视图，但设置由后端读取而来，必须跨 boot 保留
+        const ShellSettings settings = view_.settings;
         view_ = ShellView();
+        view_.settings = settings;
         packs_ = packs;
         selected_pack_root_.clear();
         slot_occupied_[0] = false;
@@ -115,10 +183,20 @@ class Shell {
                 Cycle(1);
                 break;
             case ShellInput::Left:
+                if (view_.mode == ShellMode::Settings) {
+                    AdjustSetting(-1);
+                }
+                break;
             case ShellInput::Right:
-                // 设置项调节由后续扩展任务接入
+                if (view_.mode == ShellMode::Settings) {
+                    AdjustSetting(1);
+                }
                 break;
             case ShellInput::Confirm:
+                if (view_.mode == ShellMode::Settings) {
+                    ToggleAutoAdvance();
+                    break;
+                }
                 return OnConfirm();
             case ShellInput::Cancel:
                 OnCancel();
@@ -131,12 +209,16 @@ class Shell {
 
     void setGlobalState(const GlobalState &global) {
         global_ = global;
+        RebuildGalleryLines();
     }
 
     void setSlotOccupancy(bool slot0, bool slot1, bool slot2) {
         slot_occupied_[0] = slot0;
         slot_occupied_[1] = slot1;
         slot_occupied_[2] = slot2;
+        if (view_.mode == ShellMode::LoadGame) {
+            RebuildLoadItems();
+        }
     }
 
     void notifyGameReturned() {
@@ -162,9 +244,103 @@ class Shell {
         }
     }
 
+    void RefreshSettingsItems() {
+        view_.items.clear();
+        view_.items.push_back("文字速度: " + std::to_string(view_.settings.text_speed));
+        view_.items.push_back("BGM 音量: " + std::to_string(view_.settings.bgm_volume));
+        view_.items.push_back("SE 音量: " + std::to_string(view_.settings.se_volume));
+        view_.items.push_back(std::string("自动推进: ") +
+                              (view_.settings.auto_advance ? "开" : "关"));
+    }
+
+    void AdjustSetting(int step) {
+        if (view_.cursor >= view_.items.size()) {
+            return;
+        }
+        switch (view_.cursor) {
+            case 0:
+                view_.settings.text_speed =
+                    detail::ClampInt(view_.settings.text_speed + step, 0, 3);
+                break;
+            case 1:
+                view_.settings.bgm_volume =
+                    detail::ClampInt(view_.settings.bgm_volume + step * 10, 0, 100);
+                break;
+            case 2:
+                view_.settings.se_volume =
+                    detail::ClampInt(view_.settings.se_volume + step * 10, 0, 100);
+                break;
+            default:
+                return;
+        }
+        RefreshSettingsItems();
+    }
+
+    void ToggleAutoAdvance() {
+        if (view_.cursor != 3) {
+            return;
+        }
+        view_.settings.auto_advance = !view_.settings.auto_advance;
+        RefreshSettingsItems();
+    }
+
+    void SaveSettings() {
+        backend_.Save("settings", detail::DumpSettings(view_.settings));
+    }
+
+    void RebuildGalleryLines() {
+        view_.gallery_lines.clear();
+        for (std::set<std::string>::const_iterator it = global_.unlocked_endings.begin();
+             it != global_.unlocked_endings.end(); ++it) {
+            view_.gallery_lines.push_back("结局: " + *it);
+        }
+        for (std::set<std::string>::const_iterator it = global_.seen_cgs.begin();
+             it != global_.seen_cgs.end(); ++it) {
+            view_.gallery_lines.push_back("CG: " + *it);
+        }
+        for (std::set<std::string>::const_iterator it = global_.read_nodes.begin();
+             it != global_.read_nodes.end(); ++it) {
+            view_.gallery_lines.push_back("已读: " + *it);
+        }
+    }
+
+    const PackDescriptor *SelectedPack() const {
+        for (size_t i = 0; i < packs_.size(); ++i) {
+            if (packs_[i].root == selected_pack_root_) {
+                return &packs_[i];
+            }
+        }
+        return nullptr;
+    }
+
+    void RebuildCreditLines() {
+        view_.credit_lines.clear();
+        const PackDescriptor *pack = SelectedPack();
+        if (pack == nullptr) {
+            return;
+        }
+        if (pack->credits.empty()) {
+            view_.credit_lines.push_back(pack->title);
+            view_.credit_lines.push_back("框架署名: M4 Shell Framework");
+            return;
+        }
+        for (size_t i = 0; i < pack->credits.size(); ++i) {
+            view_.credit_lines.push_back(pack->credits[i].role + ": " + pack->credits[i].name);
+        }
+    }
+
+    void RebuildLoadItems() {
+        view_.items.clear();
+        for (size_t i = 0; i < detail::kLoadItemCount; ++i) {
+            view_.items.push_back("槽位 " + std::to_string(i + 1) + " - " +
+                                  (slot_occupied_[i] ? "已保存" : "空"));
+        }
+    }
+
     void SelectPack(size_t index) {
         selected_pack_root_ = packs_[index].root;
         view_.pack_title = packs_[index].title;
+        RebuildCreditLines();
     }
 
     void EnterTitle() {
@@ -196,23 +372,25 @@ class Shell {
                         break;
                     case 1: // 读取
                         view_.mode = ShellMode::LoadGame;
-                        view_.items = detail::LoadItems();
+                        RebuildLoadItems();
                         view_.cursor = 0;
                         break;
                     case 2: // 鉴赏
                         view_.mode = ShellMode::Gallery;
                         view_.items.clear();
                         view_.cursor = 0;
+                        RebuildGalleryLines();
                         break;
                     case 3: // 设置
                         view_.mode = ShellMode::Settings;
-                        view_.items.clear();
                         view_.cursor = 0;
+                        RefreshSettingsItems();
                         break;
                     case 4: // 制作人员
                         view_.mode = ShellMode::Credits;
                         view_.items.clear();
                         view_.cursor = 0;
+                        RebuildCreditLines();
                         break;
                     case 5: // 退出
                         action.kind = ShellActionKind::Quit;
@@ -244,9 +422,12 @@ class Shell {
 
     void OnCancel() {
         switch (view_.mode) {
+            case ShellMode::Settings:
+                SaveSettings();
+                EnterTitle();
+                break;
             case ShellMode::LoadGame:
             case ShellMode::Gallery:
-            case ShellMode::Settings:
             case ShellMode::Credits:
                 EnterTitle();
                 break;

@@ -14,7 +14,16 @@ namespace {
 // 测试专用内存后端：缺键返回 NodeNotFound，不使用 Task 2 的文件后端
 class MemorySaveBackend : public SaveBackend {
   public:
+    // 调用记录用于验证 Shell 确实读取了 "settings" 且读取失败不回写
+    int load_count = 0;
+    int save_count = 0;
+    std::string last_load_key;
+    std::string last_save_key;
+    std::string last_saved_data;
+
     Status Load(const std::string &key, std::string &out) {
+        ++load_count;
+        last_load_key = key;
         std::map<std::string, std::string>::const_iterator it = store_.find(key);
         if (it == store_.end()) {
             return Status::NodeNotFound;
@@ -24,6 +33,9 @@ class MemorySaveBackend : public SaveBackend {
     }
 
     Status Save(const std::string &key, const std::string &data) {
+        ++save_count;
+        last_save_key = key;
+        last_saved_data = data;
         store_[key] = data;
         return Status::Ok;
     }
@@ -53,6 +65,31 @@ bool BootOnePack(shell::Shell &shell, std::string &error) {
 void MoveDown(shell::Shell &shell, int times) {
     for (int i = 0; i < times; ++i) {
         shell.handle(shell::ShellInput::Down);
+    }
+}
+
+void EnterSettings(shell::Shell &shell) {
+    MoveDown(shell, 3); // 新游戏 / 读取 / 鉴赏 / 设置
+    CHECK(shell.handle(shell::ShellInput::Confirm).kind == shell::ShellActionKind::None);
+    CHECK(shell.view().mode == shell::ShellMode::Settings);
+}
+
+void CheckDefaultSettings(const shell::ShellSettings &settings) {
+    CHECK(settings.text_speed == 1);
+    CHECK(settings.bgm_volume == 80);
+    CHECK(settings.se_volume == 80);
+    CHECK(!settings.auto_advance);
+}
+
+void CheckSortedGalleryLines(const shell::ShellView &view) {
+    const char *const expected[] = {
+        "结局: ending_a", "结局: ending_b",
+        "CG: cg_a", "CG: cg_b",
+        "已读: node_a", "已读: node_b"};
+    const size_t count = sizeof(expected) / sizeof(expected[0]);
+    CHECK(view.gallery_lines.size() == count);
+    for (size_t i = 0; i < view.gallery_lines.size() && i < count; ++i) {
+        CHECK(view.gallery_lines[i] == expected[i]);
     }
 }
 
@@ -224,4 +261,178 @@ TEST(shell_pack_id_from_root_is_stable) {
     const std::string id = shell::PackIdFromRoot("packs/game-a");
     CHECK(id == "packs_game_a");
     CHECK(shell::PackIdFromRoot("packs/game-a") == id);
+}
+
+TEST(shell_settings_defaults_and_clamp) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+    CheckDefaultSettings(ui.view().settings);
+
+    EnterSettings(ui);
+    CHECK(ui.view().items.size() == 4);
+
+    // 文字速度 1 -> 2 -> 3 -> 钳制在 3
+    for (int i = 0; i < 5; ++i) {
+        ui.handle(shell::ShellInput::Right);
+    }
+    CHECK(ui.view().settings.text_speed == 3);
+
+    // BGM 音量 80 -> 100 -> 钳制在 100
+    ui.handle(shell::ShellInput::Down);
+    for (int i = 0; i < 20; ++i) {
+        ui.handle(shell::ShellInput::Right);
+    }
+    CHECK(ui.view().settings.bgm_volume == 100);
+
+    // SE 音量 80 -> 0 -> 钳制在 0
+    ui.handle(shell::ShellInput::Down);
+    for (int i = 0; i < 20; ++i) {
+        ui.handle(shell::ShellInput::Left);
+    }
+    CHECK(ui.view().settings.se_volume == 0);
+
+    // 自动推进：Confirm 翻转开关
+    ui.handle(shell::ShellInput::Down);
+    CHECK(!ui.view().settings.auto_advance);
+    ui.handle(shell::ShellInput::Confirm);
+    CHECK(ui.view().settings.auto_advance);
+}
+
+TEST(shell_settings_persist_roundtrip) {
+    MemorySaveBackend backend;
+    shell::Shell first(backend);
+    std::string error;
+    CHECK(BootOnePack(first, error));
+    EnterSettings(first);
+    first.handle(shell::ShellInput::Right);
+    CHECK(first.view().settings.text_speed == 2);
+    first.handle(shell::ShellInput::Cancel);
+    CHECK(first.view().mode == shell::ShellMode::Title);
+
+    CHECK(backend.save_count == 1);
+    CHECK(backend.last_save_key == "settings");
+    CHECK(backend.last_saved_data.find("\"text_speed\":2") != std::string::npos);
+    CHECK(backend.last_saved_data.find("\"bgm_volume\":80") != std::string::npos);
+    CHECK(backend.last_saved_data.find("\"se_volume\":80") != std::string::npos);
+    CHECK(backend.last_saved_data.find("\"auto_advance\":false") != std::string::npos);
+
+    shell::Shell second(backend);
+    CHECK(BootOnePack(second, error));
+    CHECK(second.view().settings.text_speed == 2);
+    CHECK(second.view().settings.bgm_volume == 80);
+    CHECK(second.view().settings.se_volume == 80);
+    CHECK(!second.view().settings.auto_advance);
+}
+
+TEST(shell_settings_corrupt_falls_back) {
+    MemorySaveBackend backend;
+    CHECK(backend.Save("settings", "{") == Status::Ok);
+    const int saves_before_construct = backend.save_count;
+
+    shell::Shell ui(backend);
+    CHECK(backend.load_count == 1);
+    CHECK(backend.last_load_key == "settings");
+    // 读取失败一律用默认值，且不把错误写回后端
+    CHECK(backend.save_count == saves_before_construct);
+    CheckDefaultSettings(ui.view().settings);
+
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+    CheckDefaultSettings(ui.view().settings);
+}
+
+TEST(shell_gallery_lists_sorted_global_state) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+
+    GlobalState global;
+    global.unlocked_endings.insert("ending_b");
+    global.unlocked_endings.insert("ending_a");
+    global.seen_cgs.insert("cg_b");
+    global.seen_cgs.insert("cg_a");
+    global.read_nodes.insert("node_b");
+    global.read_nodes.insert("node_a");
+    ui.setGlobalState(global);
+    CheckSortedGalleryLines(ui.view());
+
+    MoveDown(ui, 2); // 鉴赏
+    CHECK(ui.handle(shell::ShellInput::Confirm).kind == shell::ShellActionKind::None);
+    CHECK(ui.view().mode == shell::ShellMode::Gallery);
+    CheckSortedGalleryLines(ui.view());
+}
+
+TEST(shell_credits_fallback_and_pack_lines) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+
+    MoveDown(ui, 4); // 制作人员
+    CHECK(ui.handle(shell::ShellInput::Confirm).kind == shell::ShellActionKind::None);
+    CHECK(ui.view().mode == shell::ShellMode::Credits);
+    const size_t fallback_count = ui.view().credit_lines.size();
+    CHECK(fallback_count == 2);
+    if (fallback_count >= 2) {
+        CHECK(ui.view().credit_lines[0] == "Alpha");
+        CHECK(ui.view().credit_lines[1].find("框架署名") != std::string::npos);
+    }
+
+    ui.handle(shell::ShellInput::Cancel);
+    CHECK(ui.view().mode == shell::ShellMode::Title);
+
+    shell::PackDescriptor credited = MakePack("packs/credited", "Credited");
+    CreditLine c1;
+    c1.role = "程序";
+    c1.name = "张三";
+    CreditLine c2;
+    c2.role = "美术";
+    c2.name = "李四";
+    credited.credits.push_back(c1);
+    credited.credits.push_back(c2);
+    std::vector<shell::PackDescriptor> packs;
+    packs.push_back(credited);
+    CHECK(ui.boot(packs, error));
+    CHECK(ui.view().mode == shell::ShellMode::Title);
+
+    MoveDown(ui, 4);
+    CHECK(ui.handle(shell::ShellInput::Confirm).kind == shell::ShellActionKind::None);
+    CHECK(ui.view().mode == shell::ShellMode::Credits);
+    const size_t credited_count = ui.view().credit_lines.size();
+    CHECK(credited_count == 2);
+    if (credited_count >= 2) {
+        CHECK(ui.view().credit_lines[0].find("程序") != std::string::npos);
+        CHECK(ui.view().credit_lines[0].find("张三") != std::string::npos);
+        CHECK(ui.view().credit_lines[1].find("美术") != std::string::npos);
+        CHECK(ui.view().credit_lines[1].find("李四") != std::string::npos);
+    }
+}
+
+TEST(shell_slot_occupancy_and_pack_isolation) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+
+    // 未调用 setSlotOccupancy 时三项均显示空
+    MoveDown(ui, 1); // 读取
+    CHECK(ui.handle(shell::ShellInput::Confirm).kind == shell::ShellActionKind::None);
+    CHECK(ui.view().mode == shell::ShellMode::LoadGame);
+    CHECK(ui.view().items.size() == 3);
+    for (size_t i = 0; i < ui.view().items.size(); ++i) {
+        CHECK(ui.view().items[i].find("空") != std::string::npos);
+    }
+    ui.handle(shell::ShellInput::Cancel);
+    CHECK(ui.view().mode == shell::ShellMode::Title);
+
+    // 调用后仅对应项为已保存
+    ui.setSlotOccupancy(false, true, false);
+    MoveDown(ui, 1);
+    CHECK(ui.handle(shell::ShellInput::Confirm).kind == shell::ShellActionKind::None);
+    CHECK(ui.view().items[0].find("空") != std::string::npos);
+    CHECK(ui.view().items[1].find("已保存") != std::string::npos);
+    CHECK(ui.view().items[2].find("空") != std::string::npos);
 }
