@@ -95,6 +95,11 @@ public:
         markAllTriggered();
     }
 
+    // 恢复路径专用：把全部 cue 标记为已触发，但不补播任何音效
+    void markAllTriggeredSilently() {
+        markAllTriggered();
+    }
+
     size_t triggeredCount() const {
         size_t n = 0;
         for (size_t i = 0; i < cues_.size(); ++i) {

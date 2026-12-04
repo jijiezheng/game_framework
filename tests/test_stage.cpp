@@ -8,6 +8,7 @@
 
 #include "core/graph.h"
 #include "core/machine.h"
+#include "core/manager.h"
 #include "core/types.h"
 #include "gamepack/game_pack.h"
 #include "platform/filesystem_provider.h"
@@ -123,6 +124,42 @@ void RecordPlay(const std::string &asset_id, double, void *context) {
 }
 
 void NoPlay(const std::string &, double, void *) {}
+
+// BGM 播放记录：play=true 记录 "+"+asset，play=false 记录 "-"+asset
+struct BgmRecord {
+    std::vector<std::string> events;
+};
+
+void RecordBgm(const std::string &asset, bool play, int, bool, void *ctx) {
+    static_cast<BgmRecord *>(ctx)->events.push_back(
+        std::string(play ? "+" : "-") + asset);
+}
+
+// 恢复场景共用 helper：三节点 choice 链已 load，推进到 S_03 沿途记录检查点，
+// 再回溯到步号 1（S_02），把重新推进的结果放进 fixture.step。
+struct RestoreFixture {
+    RewindStore store;
+    StepResult step;
+    Status status;
+
+    RestoreFixture() : status(Status::InvalidSessionState) {}
+};
+
+RestoreFixture PrepareRestoreStage(Stage &stage) {
+    RestoreFixture fixture;
+    CHECK(RecordCheckpoint(fixture.store, stage.session().state.history.size(),
+                           stage.session().state) == Status::Ok);
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_02");
+    CHECK(RecordCheckpoint(fixture.store, stage.session().state.history.size(),
+                           stage.session().state) == Status::Ok);
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_03");
+    CHECK(RecordCheckpoint(fixture.store, stage.session().state.history.size(),
+                           stage.session().state) == Status::Ok);
+    fixture.status = RewindToStep(stage.session(), fixture.store, 1, fixture.step);
+    return fixture;
+}
 
 // 样例包图加载 helper：照抄 tests/test_sample_pack.cpp:17-24 的模式，
 // 在文件内自建，不引用其它测试文件匿名 namespace 里的同名 helper。
@@ -489,4 +526,174 @@ TEST(stage_snapshot_one_shot_events_reset_per_node) {
     CHECK(stage.presentation().title_card.text.empty());
     CHECK(!stage.presentation().voice.present);
     CHECK(stage.presentation().voice.asset_id.empty());
+}
+
+TEST(stage_bgm_callback_fires_on_play_and_stop) {
+    Graph graph = MakeChoiceChain({
+        "{\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_A\","
+        "\"fadeMs\":500,\"loop\":true}},\"dialogue\":{\"text\":\"a\"}}",
+        "{\"audio\":{\"bgm\":{\"policy\":\"stop\"}},\"dialogue\":{\"text\":\"b\"}}",
+        "{\"audio\":{\"bgm\":{\"policy\":\"continue\"}},\"dialogue\":{\"text\":\"c\"}}",
+        "{\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_B\","
+        "\"fadeMs\":300,\"loop\":false}},\"dialogue\":{\"text\":\"d\"}}",
+        "{\"audio\":{\"bgm\":{\"policy\":\"mystery\",\"assetId\":\"bgm_C\"}},"
+        "\"dialogue\":{\"text\":\"e\"}}"
+    });
+    BgmRecord bgm;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr,
+                RecordBgm, &bgm);
+
+    CHECK(stage.load(graph));
+    CHECK(bgm.events.size() == 1);
+    CHECK(bgm.events[0] == "+bgm_A");
+
+    // stop 节点：play=false，asset 为空（节点未声明 assetId）
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_02");
+    CHECK(bgm.events.size() == 2);
+    CHECK(bgm.events[0] == "+bgm_A");
+    CHECK(bgm.events[1] == "-");
+
+    // continue：静默保持，不重发
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_03");
+    CHECK(bgm.events.size() == 2);
+
+    // 第二次 play：末尾追加新曲
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_04");
+    CHECK(bgm.events.size() == 3);
+    CHECK(bgm.events[2] == "+bgm_B");
+
+    // 未知 policy：BGM 回调侧同样不触发（快照保持在 Task 1 中已覆盖）
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_05");
+    CHECK(bgm.events.size() == 3);
+    CHECK(stage.error().empty());
+}
+
+TEST(stage_reveal_chars_triggers_at_char) {
+    Graph graph = MakeStageGraph(
+        "{\"dialogue\":{\"text\":\"abcdefghij\"},"
+        "\"audio\":{\"seList\":["
+        "{\"assetId\":\"se_enter\",\"trigger\":{\"mode\":\"immediate\"}},"
+        "{\"assetId\":\"se_char\",\"onSkipPolicy\":\"play_all\","
+        "\"trigger\":{\"mode\":\"at_char\",\"charIndex\":3}}]}}");
+    PlayRecord plays;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays);
+
+    CHECK(stage.load(graph));
+    CHECK(plays.ids.size() == 1);
+    CHECK(plays.ids[0] == "se_enter");
+
+    stage.revealChars(2);
+    CHECK(plays.ids.size() == 1);
+
+    stage.revealChars(3);
+    CHECK(plays.ids.size() == 2);
+    CHECK(plays.ids[1] == "se_char");
+
+    stage.revealChars(5);
+    CHECK(plays.ids.size() == 2);
+}
+
+TEST(stage_restore_rebuilds_accumulated_snapshot) {
+    Graph graph = MakeChoiceChain({
+        "{\"scene\":{\"background\":{\"assetId\":\"bg_A\"}},"
+        "\"dialogue\":{\"text\":\"a\"}}",
+        "{\"dialogue\":{\"text\":\"b\"}}",
+        "{\"scene\":{\"background\":{\"assetId\":\"bg_B\"}},"
+        "\"dialogue\":{\"text\":\"c\"}}"
+    });
+    PlayRecord plays;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays);
+
+    CHECK(stage.load(graph));
+    const RestoreFixture fixture = PrepareRestoreStage(stage);
+    CHECK(fixture.status == Status::Ok);
+    CHECK(stage.nodeId() == "S_03");
+    CHECK(stage.presentation().background_asset_id == "bg_B");
+
+    // 回溯到步号 1：核心重新推进到 S_02，表现层用快照重演恢复沿途状态
+    CHECK(stage.onAfterRestore(fixture.step));
+    CHECK(stage.kind() == StepResult::Kind::NeedChoice);
+    CHECK(stage.nodeId() == "S_02");
+    CHECK(stage.content().dialogue.text == "b");
+    CHECK(stage.presentation().background_asset_id == "bg_A");
+    CHECK(stage.presentation().node_id == "S_02");
+    CHECK(stage.error().empty());
+}
+
+TEST(stage_restore_is_silent) {
+    Graph graph = MakeChoiceChain({
+        "{\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_A\"},"
+        "\"seList\":[{\"assetId\":\"se_1\","
+        "\"trigger\":{\"mode\":\"immediate\"}}]},\"dialogue\":{\"text\":\"a\"}}",
+        "{\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_B\"},"
+        "\"seList\":[{\"assetId\":\"se_2\","
+        "\"trigger\":{\"mode\":\"immediate\"}},"
+        "{\"assetId\":\"se_timer\",\"trigger\":{\"mode\":\"after_ms\","
+        "\"afterMs\":100}},"
+        "{\"assetId\":\"se_char\","
+        "\"trigger\":{\"mode\":\"at_char\",\"charIndex\":3}}]},"
+        "\"dialogue\":{\"text\":\"b\"}}",
+        "{\"audio\":{\"bgm\":{\"policy\":\"stop\"}},\"dialogue\":{\"text\":\"c\"}}"
+    });
+    PlayRecord plays;
+    BgmRecord bgm;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays,
+                RecordBgm, &bgm);
+
+    CHECK(stage.load(graph));
+    const RestoreFixture fixture = PrepareRestoreStage(stage);
+    CHECK(fixture.status == Status::Ok);
+    CHECK(stage.nodeId() == "S_03");
+
+    // 恢复前记录：S_01 immediate + S_02 immediate 两条 SE；
+    // BGM 依次为 play(bgm_A)、play(bgm_B)、stop。
+    const size_t se_count = plays.ids.size();
+    const size_t bgm_count = bgm.events.size();
+    CHECK(se_count == 2);
+    CHECK(bgm_count == 3);
+
+    CHECK(stage.onAfterRestore(fixture.step));
+    CHECK(stage.kind() == StepResult::Kind::NeedChoice);
+    CHECK(stage.nodeId() == "S_02");
+    // 静默恢复：不重发 SE / BGM，快照仍按历史累积到 bgm_B
+    CHECK(plays.ids.size() == se_count);
+    CHECK(bgm.events.size() == bgm_count);
+    CHECK(stage.presentation().bgm_asset_id == "bgm_B");
+
+    // cue dispatcher 已全标记：后来的字中 / 定时事件也不得补播
+    stage.revealChars(999);
+    stage.advanceTime(10000);
+    CHECK(plays.ids.size() == se_count);
+}
+
+TEST(stage_restore_then_new_cue_can_fire) {
+    Graph graph = MakeChoiceChain({
+        "{\"dialogue\":{\"text\":\"a\"}}",
+        "{\"dialogue\":{\"text\":\"b\"}}",
+        "{\"audio\":{\"seList\":[{\"assetId\":\"se_next\","
+        "\"trigger\":{\"mode\":\"immediate\"}}]},\"dialogue\":{\"text\":\"c\"}}"
+    });
+    PlayRecord plays;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays);
+
+    CHECK(stage.load(graph));
+    CHECK(plays.ids.empty());
+    const RestoreFixture fixture = PrepareRestoreStage(stage);
+    CHECK(fixture.status == Status::Ok);
+    // 推进到 S_03 时 se_next 已正常触发过一次，记录恢复前次数
+    const size_t se_count = plays.ids.size();
+    CHECK(se_count == 1);
+    CHECK(stage.onAfterRestore(fixture.step));
+    CHECK(stage.nodeId() == "S_02");
+    CHECK(plays.ids.size() == se_count);
+
+    // 静默只作用于恢复瞬间：再次正常推进到 S_03，新 cue 必须照常触发
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_03");
+    CHECK(plays.ids.size() == se_count + 1);
+    CHECK(plays.ids.back() == "se_next");
 }

@@ -11,6 +11,7 @@
 #include "presentation/cue.h"
 
 #include <cstddef>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,8 @@ namespace presentation {
 enum class StageInput { Advance, SkipToEnd, ChoiceUp, ChoiceDown, Dismiss };
 
 typedef int (*MeasureTextFn)(const std::string &text, void *context); // 返回像素宽度
+typedef void (*PlayBgmFn)(const std::string &asset_id, bool play, int fade_ms, bool loop,
+                          void *context);
 
 struct StageLayout {
     int text_width;         // 默认 1140
@@ -88,12 +91,15 @@ inline std::size_t Utf8CharBytes(unsigned char lead) {
 class Stage {
 public:
     Stage(const StageLayout &layout, MeasureTextFn measure, void *measure_context,
-          PlaySeFn play, void *play_context)
+          PlaySeFn play, void *play_context,
+          PlayBgmFn play_bgm = nullptr, void *bgm_context = nullptr)
         : mLayout(layout),
           mMeasure(measure),
           mMeasureContext(measure_context),
           mPlay(play),
           mPlayContext(play_context),
+          mPlayBgm(play_bgm),
+          mBgmContext(bgm_context),
           mSession(),
           mStep(),
           mContent(),
@@ -130,6 +136,41 @@ public:
 
     void advanceTime(int delta_ms) {
         mCues.advanceTime(delta_ms);
+    }
+
+    // 打字机显示到第 n 个字符时触发尚未触发的 at_char cue
+    void revealChars(std::size_t n) {
+        mCues.onCharRevealed(n);
+    }
+
+    // 回溯后接管核心结果：静默重建表现层，不推进核心、不重发音效或 BGM
+    bool onAfterRestore(const StepResult &step) {
+        if (step.kind == StepResult::Kind::Error) {
+            mError = std::string("核心返回错误: ") + detail::StatusName(step.status) +
+                     " node=" + step.node_id;
+            return false;
+        }
+        mStep = step;
+        mContent = parseContent(step.content_raw);
+        mPresentation = replaySnapshot(*mSession.graph, step.final_state.history);
+        // 重演已装配持续字段；再用本节点 content 覆盖一次性事件与 node_id
+        accumulateSnapshot(mContent);
+        mCues.configure(mContent.audio.se_list, mPlay, mPlayContext);
+        mCues.markAllTriggeredSilently();
+        mPage = 0;
+        mChoiceIndex = 0;
+        mPageSize = (mStep.kind == StepResult::Kind::NeedChoice)
+                        ? mLayout.choice_body_lines
+                        : mLayout.body_lines;
+        buildDisplay();
+        mFinished = false;
+        mError.clear();
+        return true;
+    }
+
+    // 供回溯 API 就地改写会话；Stage 不复制 Session
+    Session &session() {
+        return mSession;
     }
 
     // 处理一次输入：通常返回 false 表示输入被忽略且状态不变。
@@ -314,6 +355,25 @@ private:
         mPresentation.node_id = mStep.node_id;
     }
 
+    // 沿入口节点与历史目标节点重演 content，重建累积快照；
+    // 纯数据操作：不调播放回调、不应用 effect、不推进 Session。
+    StagePresentation replaySnapshot(const Graph &graph,
+                                     const std::vector<HistoryEntry> &history) {
+        mPresentation = StagePresentation();
+        std::map<std::string, Node>::const_iterator it =
+            graph.nodes.find(graph.entry_node_id);
+        if (it != graph.nodes.end()) {
+            accumulateSnapshot(parseContent(it->second.content_raw));
+        }
+        for (size_t i = 0; i < history.size(); ++i) {
+            it = graph.nodes.find(history[i].to_node_id);
+            if (it != graph.nodes.end()) {
+                accumulateSnapshot(parseContent(it->second.content_raw));
+            }
+        }
+        return mPresentation;
+    }
+
     // 接管一次核心返回；Error 时记录错误串，但保留 StepResult 供视图检查
     bool applyStep(StepResult step) {
         mStep = step;
@@ -325,6 +385,13 @@ private:
         // 核心不解析 content；这里才取出演出指令并装载本节点的音效 cue
         mContent = parseContent(mStep.content_raw);
         accumulateSnapshot(mContent);
+        // BGM 播放请求只在正常推进时发出；continue / 未知 / 未声明一律不重发
+        const BgmSpec &bgm = mContent.audio.bgm;
+        if (mContent.audio.bgm.present && mPlayBgm != nullptr &&
+            (bgm.policy == "play" || bgm.policy == "stop")) {
+            mPlayBgm(bgm.asset_id, bgm.policy == "play", bgm.fade_ms, bgm.loop,
+                     mBgmContext);
+        }
         mCues.configure(mContent.audio.se_list, mPlay, mPlayContext);
         mCues.onEnter();
         mPage = 0;
@@ -388,6 +455,8 @@ private:
     void *mMeasureContext;
     PlaySeFn mPlay;
     void *mPlayContext;
+    PlayBgmFn mPlayBgm;
+    void *mBgmContext;
     Session mSession;
     StepResult mStep;
     ContentView mContent;
