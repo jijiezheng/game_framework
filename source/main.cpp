@@ -202,6 +202,17 @@ void playBgmCallback(const std::string &asset_id, bool play, int fade_ms,
     ctx->backend->audio()->playBgm(path, play, fade_ms, loop);
 }
 
+// 语音与 SE 共用音量；interrupt=true 时由 AudioSink 打断当前语音
+void playVoiceCallback(const std::string &asset_id, bool interrupt_previous,
+                       void *context) {
+    const AudioCallbackContext *ctx = static_cast<const AudioCallbackContext *>(context);
+    if (ctx == nullptr || ctx->backend == nullptr || ctx->backend->audio() == nullptr) {
+        return; // 音频初始化失败时静音继续
+    }
+    const std::string path = resolveAssetPath(asset_id, ctx->resolve_context);
+    ctx->backend->audio()->playVoice(path, interrupt_previous);
+}
+
 void stopBgm(platform::PlatformBackend &backend) {
     platform::AudioSink *audio = backend.audio();
     if (audio != nullptr) {
@@ -255,7 +266,8 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
              const IResourceProvider &provider, const GamePack &pack, int slot,
              SaveBackend &settings_backend, SaveBackend &game_backend,
              GlobalState &global, std::string &warning,
-             std::string &fatal_message) {
+             std::string &fatal_message, shell::Shell &shell,
+             ShellViewRenderer &shell_renderer) {
     // 声明顺序保证析构顺序：view -> graph -> audio_ctx -> resolve_ctx，
     // 纹理随 view 一起先于 renderer / font 释放（后两者由 backend 持有）
     AssetResolveContext resolve_ctx(pack, pack.root);
@@ -266,7 +278,7 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
                                                           settings.auto_advance);
     VnView view(renderer, font, resolveAssetPath, &resolve_ctx,
                 playSeCallback, &audio_ctx, playBgmCallback, &audio_ctx,
-                reading_settings);
+                reading_settings, playVoiceCallback, &audio_ctx);
     platform::AudioSink *audio = backend.audio();
     if (audio != nullptr) {
         audio->setVolumes(settings.bgm_volume, settings.se_volume);
@@ -302,6 +314,10 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
                     fatal_message = view.stage().error().empty()
                                         ? "恢复后重建演出失败"
                                         : view.stage().error();
+                } else {
+                    // 必须在 onAfterRestore 切到恢复节点之后全显：否则打字机基线
+                    // 仍是旧页，下一帧 configure 会把全显清回零
+                    view.revealAllText();
                 }
             }
         }
@@ -329,6 +345,75 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
             if (down & platform::kInputPlus) {
                 // 游戏中 + 返回标题（提交当前进度，但不记结局）
                 break;
+            }
+
+            if (down & platform::kInputSave) {
+                shell.enterSaveGame();
+                // 防御：enterSaveGame 仅在 Game 模式下生效；若未切入 SaveGame，
+                // 子循环等不到有效的退出路径，会一直空转到后端关闭。
+                if (shell.view().mode != shell::ShellMode::SaveGame) {
+                    break;
+                }
+                while (backend.running()) {
+                    const platform::InputMask save_down = backend.pollInput();
+                    // 菜单时间不累积：回游戏第一帧的 dt 只算菜单退出后的时间
+                    const unsigned save_now = backend.nowMs();
+                    last_ticks = save_now;
+
+                    shell::ShellInput save_input = shell::ShellInput::Confirm;
+                    bool has_save_input = false;
+                    if (save_down & platform::kInputConfirm) {
+                        save_input = shell::ShellInput::Confirm;
+                        has_save_input = true;
+                    } else if (save_down & platform::kInputCancel) {
+                        save_input = shell::ShellInput::Cancel;
+                        has_save_input = true;
+                    } else if (save_down & platform::kInputUp) {
+                        save_input = shell::ShellInput::Up;
+                        has_save_input = true;
+                    } else if (save_down & platform::kInputDown) {
+                        save_input = shell::ShellInput::Down;
+                        has_save_input = true;
+                    } else if (save_down & platform::kInputLeft) {
+                        save_input = shell::ShellInput::Left;
+                        has_save_input = true;
+                    } else if (save_down & platform::kInputRight) {
+                        save_input = shell::ShellInput::Right;
+                        has_save_input = true;
+                    }
+
+                    const shell::ShellAction save_action =
+                        has_save_input ? shell.handle(save_input) : shell::ShellAction();
+                    if (save_action.kind == shell::ShellActionKind::SaveGame) {
+                        const Status save_status = CommitSlotSave(
+                            game_backend, save_action.slot, view.stage().session());
+                        if (save_status == Status::Ok) {
+                            shell.notifySaveDone();
+                            // 只重查占用：bindPack 会重绑包 / 全局 / 后端，摧毁运行中的会话
+                            bool occupied[3] = {false, false, false};
+                            for (int i = 0; i < 3; ++i) {
+                                bool value = false;
+                                if (game_backend.Exists("slot_" + std::to_string(i), value) !=
+                                    Status::Ok) {
+                                    warning = "槽位状态读取失败，读取页显示为空";
+                                    backend.log(warning.c_str());
+                                }
+                                occupied[i] = value;
+                            }
+                            shell.setSlotOccupancy(occupied[0], occupied[1], occupied[2]);
+                        } else {
+                            shell.notifySaveFailed("存档写入失败");
+                        }
+                    }
+                    // Shell 在 SaveGame 成功 notifySaveDone / Cancel 后都已切回 Game
+                    if (shell.view().mode == shell::ShellMode::Game) {
+                        break;
+                    }
+                    shell_renderer.render(shell.view());
+                    backend.present();
+                }
+                // 本帧不再把菜单前的旧 down 喂给 VnView / mPace
+                continue;
             }
 
             view.update(down, dt);
@@ -539,7 +624,8 @@ int main(int argc, char **argv) {
                         fatal = true;
                     } else if (!runGame(backend, renderer, font_handle, provider, *pack,
                                         action.slot, *settings_backend, *game_backend,
-                                        global, warning, fatal_message)) {
+                                        global, warning, fatal_message, shell,
+                                        shell_renderer)) {
                         fatal = true;
                     } else {
                         shell.setGlobalState(global);

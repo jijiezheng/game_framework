@@ -527,3 +527,80 @@ TEST(shell_set_hint_is_visible) {
     ui.setHint(std::string());
     CHECK(ui.view().hint.empty());
 }
+
+TEST(shell_save_game_enters_from_game_only) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+    CHECK(ui.view().mode == shell::ShellMode::Title);
+
+    ui.enterSaveGame();
+    CHECK(ui.view().mode == shell::ShellMode::Title);
+
+    const shell::ShellAction started = ui.handle(shell::ShellInput::Confirm);
+    CHECK(started.kind == shell::ShellActionKind::StartGame);
+    CHECK(ui.view().mode == shell::ShellMode::Game);
+
+    ui.enterSaveGame();
+    CHECK(ui.view().mode == shell::ShellMode::SaveGame);
+    CHECK(ui.view().items.size() == 3);
+    CHECK(ui.view().cursor == 0);
+}
+
+TEST(shell_save_confirm_yields_slot_and_stays) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+
+    ui.setSlotOccupancy(true, false, false);
+    ui.handle(shell::ShellInput::Confirm); // 新游戏 -> Game
+    CHECK(ui.view().mode == shell::ShellMode::Game);
+    ui.enterSaveGame();
+    CHECK(ui.view().mode == shell::ShellMode::SaveGame);
+
+    MoveDown(ui, 1);
+    CHECK(ui.view().cursor == 1);
+    const shell::ShellAction action = ui.handle(shell::ShellInput::Confirm);
+    CHECK(action.kind == shell::ShellActionKind::SaveGame);
+    CHECK(action.slot == 1);
+    CHECK(!action.pack_root.empty());
+    CHECK(action.pack_root == "packs/alpha");
+    // 等 main 落盘结果，不自行离开保存菜单
+    CHECK(ui.view().mode == shell::ShellMode::SaveGame);
+}
+
+TEST(shell_save_cancel_returns_to_game) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+
+    ui.handle(shell::ShellInput::Confirm); // 新游戏 -> Game
+    ui.enterSaveGame();
+    CHECK(ui.view().mode == shell::ShellMode::SaveGame);
+    CHECK(ui.view().items.size() == 3);
+
+    ui.handle(shell::ShellInput::Cancel);
+    CHECK(ui.view().mode == shell::ShellMode::Game);
+    CHECK(ui.view().items.empty());
+}
+
+TEST(shell_save_failed_keeps_menu_with_reason) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+
+    ui.handle(shell::ShellInput::Confirm); // 新游戏 -> Game
+    ui.enterSaveGame();
+    ui.notifySaveFailed("写入失败");
+    CHECK(ui.view().mode == shell::ShellMode::SaveGame);
+    CHECK(ui.view().error == "写入失败");
+
+    ui.notifySaveDone();
+    CHECK(ui.view().mode == shell::ShellMode::Game);
+    CHECK(ui.view().error.empty());
+    CHECK(ui.view().hint.empty());
+}

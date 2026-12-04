@@ -325,6 +325,8 @@ id 只要全局唯一即可，但**保持可读性**对排查兜底链、死端�
 
 立绘尺寸不是强制的，表现层按 `高度=720` 等比缩放。**建议**立绘原始高度就是 720，避免运行时缩放损失画质。
 
+**assetId 必须注册**：立绘与 CG 的 `assetId` 都要写进 `manifest.assets`，框架**不按目录猜路径**。立绘取角色声明的 `appearanceId`（为空则取 `actorId`），CG 取快照字段 `cg_asset_id`。未注册、解析失败或纹理加载失败时静默跳过绘制并写日志，正文照常显示。
+
 ### 4.2 字体
 
 游戏包 `font/NotoSansSC.otf`（路径由 `manifest.font` 指定），表现层以 **30px** 打开。
@@ -334,15 +336,16 @@ id 只要全局唯一即可，但**保持可读性**对排查兜底链、死端�
 
 ### 4.3 音频
 
-`source/assets.cpp` 已经初始化了 SDL_mixer（44100Hz / 立体声 / 8 声道），并提供 `loadSound()` / `playSound()`。
+Switch 后端（`source/platform/switch_backend.cpp`）通过 SDL_mixer 播放真实 BGM / SE / 语音（44100 Hz / 立体声 / 8 声道）；音频初始化失败时降级为静音，不中断游戏。
 
-**契约与解析器都已就绪**：`source/presentation/content.h` 解析 `content.audio` 下的 `bgm` / `voice` / `seList`，`cue.h` 实现字中（at_char）、定时（after_ms）、立即（immediate）三种 SE 触发与快进补播策略，均有单测覆盖。
+**契约、解析器与播放侧均已接通**：`source/presentation/content.h` 解析 `content.audio` 下的 `bgm` / `voice` / `seList`，`cue.h` 实现字中（at_char）、定时（after_ms）、立即（immediate）三种 SE 触发与快进补播策略，均有单测覆盖。
 
-⚠️ **但数据侧为空，播放侧没接**：当前剧本的 `content` 里没有音频块，`playSe` 仍只打日志，没有真正调用 mixer。要听到声音需要：
-1. 迁移器在 `content` 里输出 `audio` 块（这是数据侧的事，在 `H:/code/rea/smjre/`）
-2. 框架侧把 `content.h` 的解析结果接到 mixer 封装与 cue 调度上
+- `charIndex` 从 1 起表示「显示第几个字符时触发」；写 0 等价于 1（`content.h` 将 <=0 解析为 0）。
+- **语音只支持 WAV**：`voice.assetId` 必须注册到 `manifest.assets`，框架不按目录猜路径。非 WAV 文件加载失败时静默跳过并写日志，不进入 Fatal；OGG 需先转 WAV。
+- **音量复用 SE**：语音走专用通道，音量取 `settings.se_volume`（与 SE 同一设置项），不另设语音音量；`interrupt_previous` 为真时先打断上一条语音。
+- **恢复静默**：只有正常推进时触发语音；读档 / 回溯的 `onAfterRestore()` 不重播历史语音。
 
-音效建议 WAV（`Mix_LoadWAV` 只吃 WAV；OGG 语音要用 `Mix_LoadMUS` 或先转 WAV）。
+音效同样建议 WAV（`Mix_LoadWAV` 只吃 WAV）。
 
 ### 4.4 文本编码
 
@@ -778,19 +781,29 @@ M3 的 BGM / SE 播放回调都只打日志（假回调），不接 `Mix_PlayMus
 
 读档 / 回溯后用 `Stage::onAfterRestore(const StepResult&)` 校准舞台：沿入口节点与 `history` 顺序重演 `content` 重建持续快照，再叠加当前节点的一次性字段；不推进 Session。恢复路径全程**静默**——SE cue 先 `configure` 再 `markAllTriggeredSilently()`，BGM 只重建快照字段、不重发播放请求，避免回到旧节点时历史延迟音效一次性补响。恢复后分页与选项索引归零，新的 `advanceTime` / `revealChars` / 输入照常触发新 cue；`StepResult::Kind::Error` 时返回 `false` 并写入 `error()`。
 
-### 12.4 未实现项及归属
+### 12.4 实现状态与未实现项归属
 
-| 项 | M3 现状 | 归属 |
+**已实现（M3 定义边界，M5 / M6 交付）**
+
+| 项 | 现状 |
+| --- | --- |
+| 逐字打字机渲染 | `VnView` 按 `text_speed` 推进页内字符，正文用 `VisiblePrefix` 截断绘制；`at_char` cue 由全局字符序号补触发。A 键先全显本页、再翻页；读档后按 §12.3 恢复并直接全显 |
+| 角色立绘绘制 | 按快照 `characters` 的 slot 绘制，`appearanceId` 优先于 `actorId`，等比缩放、居中底对齐，`dimmed` 用半透明；不含 motion |
+| CG 绘制 | 快照 `cg_asset_id` 非空时全屏铺满，复用纹理缓存与负缓存 |
+| 语音播放 | `content.audio.voice` 经 `PlayVoiceFn` → `main` → `AudioSink::playVoice` 播放，只支持 WAV，复用 SE 音量，支持打断；恢复路径静默（§4.3） |
+| BGM / SE 播放 | M5 已交付：Switch 后端经 SDL_mixer 播放真实 BGM / SE（§14） |
+
+**仍未实现（归 M7）**
+
+| 项 | 现状 | 归属 |
 | --- | --- | --- |
-| 逐字打字机渲染 | `Stage::revealChars(n)` 只是 `at_char` cue 的驱动入口，正文仍按整段折行整屏绘制 | 后续表现层增强（M5 未交付，M3 明确非目标） |
-| 角色立绘绘制 | `characters` 只作为快照持续字段累积，不绘制、不做 motion | 后续表现层渲染（M5 未交付） |
-| video | `video` 是一次性快照字段，只可被单测验证，不渲染 | 后续表现层渲染（M5 未交付） |
-| 淡入 / 背景 transition | 快照只保存静态 `assetId`，`transition` 保留在 `content()` | 后续表现层渲染（M5 未交付） |
-| 真实音频 | M3 时 BGM / SE 回调只打日志，不接实际播放器 | **M5 已交付**：Switch 后端经 SDL_mixer 播放真实 BGM / SE（§14） |
+| video | `video` 是一次性快照字段，只可被单测验证，不渲染 | M7 表现层 |
+| 淡入 / 背景 transition | 快照只保存静态 `assetId`，`transition` 保留在 `content()`，不渲染过渡 | M7 表现层 |
+| 桌面 / Web 后端 | 接口已平台解耦，尚无桌面 / Web 的 `PlatformBackend` 实现 | M7 平台后端 |
 
 ### 12.5 当前测试规模
 
-§11 末尾"预期 140 个用例"是 M2 阶段的历史描述，保留原文不改。M3 加入快照、BGM 回调与静默恢复断言后，host 测试现共 **189 个用例、0 失败**；Switch 默认包与样例包均构建通过，样例包的 `bg_sample` 背景已打入 RomFS，构建产物中的加载路径可走通。
+§11 末尾"预期 140 个用例"是 M2 阶段的历史描述，保留原文不改。M3 加入快照、BGM 回调与静默恢复断言后，host 测试现共 **206 个用例、0 失败**；Switch 默认包与样例包均构建通过，样例包的 `bg_sample` 背景已打入 RomFS，构建产物中的加载路径可走通。
 
 ---
 
@@ -844,17 +857,18 @@ M5 把平台能力收进 `platform::PlatformBackend` / `platform::AudioSink`（`
 
 - **真实音频**：`SwitchBackend` 经 SDL_mixer 播放 BGM / SE（44100 Hz / 立体声 / 8 声道），BGM 按路径去重。进入游戏时按 Stage 快照同步一次 BGM，离开游戏（Plus 返回标题、结局、加载失败等所有退出路径）再同步一次停止；音频初始化失败时降级为静音，不中断游戏。
 - **设置消费**：`settings` 的 `bgm_volume` / `se_volume` 在进入游戏时经 `setVolumes` 下发；`text_speed` / `auto_advance` 每次进入游戏时注入 VnView。
-- **节奏语义**：`text_speed` 是 `ReadingPace` 的节奏倍率（0..3 → 0.5 / 1 / 1.5 / 2 倍），影响 cue 计时与翻页节奏，**不是逐字打字机**。`auto_advance` 仅在 `NeedAdvance` 挂起态按原始毫秒计时自动推进；`NeedChoice`、终态与错误态不自动推进，一次按键输入会清零计时。
+- **节奏语义**：`text_speed` 是 `ReadingPace` 的节奏倍率（0..3 → 0.5 / 1 / 1.5 / 2 倍），影响 cue 计时、翻页节奏与 M6 逐字速度。`auto_advance` 仅在 `NeedAdvance` 挂起态按原始毫秒计时自动推进；`NeedChoice`、终态与错误态不自动推进，一次按键输入会清零计时。
 - **桌面 / Web 后端**：尚未实现；接口已平台解耦，后续按同一 `PlatformBackend` 契约接入。
 
 ### 14.2 仍未交付
 
-逐字打字机、角色立绘（含 motion）、video 播放、淡入 / 背景 transition 都属后续表现层工作（M6 或后续），M5 未交付这些渲染效果；桌面 / Web 后端同样归 M6 或后续。
+M6 已交付逐字打字机、角色立绘（静态帧）、CG 与语音播放（见 §12.4）；**仍未交付**的是立绘 motion 动画、video 播放、淡入 / 背景 transition，以及桌面 / Web 后端，均归 M7。
 
 ### 14.3 Switch 实机验证步骤
 
 1. 在 devkitPro MSYS2 shell 中构建样例包产物：`"F:/devkitPro/usr/bin/bash.exe" -lc "cd /f/ai/game_dev && make ROMFS=examples/sample_gamepack"`（需要干净构建时先 `make clean`）。
 2. 把产出的 `.nro` 拷到 Switch SD 卡，在 hbmenu 中**按住 R** 点开该游戏（否则 HID 权限不完整）。
 3. 确认 BGM / SE 实际出声；按 `+` 返回标题后 BGM 停止；在标题页读档恢复游戏后 BGM 继续播放。日志见 `sdmc:/game_dev.log`。
+4. 游戏中按 `X` 保存 → 回标题读取该存档 → 确认续播；确认语音出声且 `interrupt_previous` 能打断上一条语音。
 
 > 上述是实机验收步骤；本轮已完成构建验证，音频听感需在 Switch 上按本节确认。

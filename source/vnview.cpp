@@ -64,13 +64,15 @@ VnView::VnView(void *ren, void *font,
                ResolveAssetPathFn resolve_asset, void *resolve_context,
                presentation::PlaySeFn play_se, void *se_context,
                presentation::PlayBgmFn play_bgm, void *bgm_context,
-               const presentation::ReadingSettings &reading_settings)
+               const presentation::ReadingSettings &reading_settings,
+               presentation::PlayVoiceFn play_voice, void *voice_context)
     : mRen(static_cast<SDL_Renderer *>(ren)),
       mFont(static_cast<TTF_Font *>(font)),
       mPace(reading_settings),
       mStage(presentation::StageLayout(kTextW, kBodyLines, kChoiceBodyLines),
              measureText, static_cast<TTF_Font *>(font),
-             play_se, se_context, play_bgm, bgm_context),
+             play_se, se_context, play_bgm, bgm_context,
+             play_voice, voice_context),
       mResolveAsset(resolve_asset),
       mResolveContext(resolve_context) {
 }
@@ -99,6 +101,20 @@ bool VnView::load(const Graph &graph) {
     }
     printf("VNView: nodes=%zu edges=%zu entry=%s\n", graph.nodes.size(),
            graph.edges.size(), graph.entry_node_id.c_str());
+    // 首帧对齐基线：即使玩家第一帧就按 A，也不会因默认 total=0 直接翻页
+    mTypewriter.configure(presentation::PageCharCount(
+        mStage.displayLines(), mStage.page(), mStage.pageSize()));
+    mLastNodeId = mStage.nodeId();
+    mLastPage = mStage.page();
+    // 不变量：update() 对 NeedChoice / Ended / Error 在换页检测之前提前返回，
+    // 首节点即这些状态时 changed 永远为 false，得不到 update() 里的整页全显。
+    // 这里必须与 update() 的 changed && (...) 分支用同一组状态显式全显；
+    // 否则 renderBody 用全局序号 0 截断，玩家只看到选项 / 空白正文。
+    if (mStage.kind() == StepResult::Kind::NeedChoice ||
+        mStage.kind() == StepResult::Kind::Ended ||
+        mStage.kind() == StepResult::Kind::Error) {
+        revealAllText();
+    }
     return ok;
 }
 
@@ -109,7 +125,9 @@ void VnView::update(platform::InputMask down, float dt) {
     mPace.observeInput(down != platform::kInputNone);
     // dt 为秒；负数按 0 处理，避免把时间倒流喂给 cue 调度
     const int ms = std::max(0, static_cast<int>(dt * 1000.0f));
-    mStage.advanceTime(mPace.scaledDeltaMs(ms));
+    const int scaled = mPace.scaledDeltaMs(ms);
+    // 固定顺序：先推进 cue 时间，再推进逐字，随后用全局序号补触发 at_char
+    mStage.advanceTime(scaled);
 
     const bool confirm = (down & platform::kInputConfirm) != 0;
     const bool cancel = (down & platform::kInputCancel) != 0;
@@ -125,9 +143,11 @@ void VnView::update(platform::InputMask down, float dt) {
         return;
     }
 
-    // 取消直接跳到本节点末页：节点动辄上千行，一页页翻不现实
+    // 取消直接跳到本节点末页：节点动辄上千行，一页页翻不现实。
+    // 下一帧的页变化检测配合 mForceRevealAll 把末页全显。
     if (cancel) {
         mStage.handle(presentation::StageInput::SkipToEnd);
+        mForceRevealAll = true;
         return;
     }
 
@@ -141,16 +161,59 @@ void VnView::update(platform::InputMask down, float dt) {
         if (confirm) {
             mStage.handle(presentation::StageInput::Advance);
         }
-        return;
-    }
-
-    // NeedAdvance：确认翻页；自动翻页只用原始 ms 计时，且仅本分支生效
-    if (mStage.kind() == StepResult::Kind::NeedAdvance) {
-        const bool auto_advance = mPace.shouldAutoAdvance(ms);
-        if (confirm || auto_advance) {
+    } else if (mStage.kind() == StepResult::Kind::NeedAdvance) {
+        if (confirm && !mTypewriter.completed()) {
+            // 未全显：A 只全显当前页，不翻页，也不走跳过语义
+            revealAllText();
+        } else if (confirm ||
+                   (mTypewriter.completed() && mPace.shouldAutoAdvance(ms))) {
+            // 自动翻页只用原始 ms 计时，且只在全显后生效
             mStage.handle(presentation::StageInput::Advance);
         }
     }
+
+    // 换页 / 换节点检测；放在输入之后，本帧 Advance 后的新页也能立即 configure
+    const std::string node_id = mStage.nodeId();
+    const std::size_t page = mStage.page();
+    const bool changed = (node_id != mLastNodeId || page != mLastPage);
+    if (changed) {
+        mTypewriter.configure(presentation::PageCharCount(
+            mStage.displayLines(), page, mStage.pageSize()));
+        mLastNodeId = node_id;
+        mLastPage = page;
+    }
+    const StepResult::Kind kind = mStage.kind();
+    if (mForceRevealAll ||
+        (changed && (kind == StepResult::Kind::NeedChoice ||
+                     kind == StepResult::Kind::Ended ||
+                     kind == StepResult::Kind::Error))) {
+        // SkipToEnd / 读档恢复 / 选项页 / 终态：整页全显（不走逐字推进）
+        mTypewriter.revealAll();
+        mStage.revealChars(revealedCharIndex());
+        mForceRevealAll = false;
+    }
+
+    if (mStage.kind() == StepResult::Kind::NeedAdvance && !mTypewriter.completed()) {
+        const std::size_t added = mTypewriter.advance(scaled);
+        if (added > 0) {
+            mStage.revealChars(revealedCharIndex());
+        }
+    }
+}
+
+std::size_t VnView::revealedCharIndex() const {
+    return presentation::PageCharOffset(mStage.displayLines(), mStage.page(),
+                                        mStage.pageSize()) +
+           mTypewriter.revealed;
+}
+
+void VnView::revealAllText() {
+    mTypewriter.revealAll();
+    // 用本页末全局序号触发 at_char：只覆盖本页，不会补播后续页 cue
+    mStage.revealChars(revealedCharIndex());
+    // 读档恢复在 update 之外换节点/页；同步基线，避免下一帧 configure 清掉全显
+    mLastNodeId = mStage.nodeId();
+    mLastPage = mStage.page();
 }
 
 void VnView::render() {
@@ -162,48 +225,102 @@ void VnView::render() {
         return;
     }
     renderBackground();
+    renderCg();
+    renderCharacters();
     renderBody();
+    renderChoices();
     renderHud();
     if (mStage.kind() == StepResult::Kind::Ended) {
         renderEnding();
-        return;
     }
-    renderChoices();
 }
 
-void VnView::renderBackground() {
-    const std::string &asset_id = mStage.presentation().background_asset_id;
+SDL_Texture *VnView::textureForAsset(const std::string &asset_id, const char *kind) {
     if (asset_id.empty()) {
-        return;
+        return nullptr;
     }
     // 负缓存：失败过的 assetId 只尝试一次，后续帧静默跳过绘制（不崩溃、不阻断正文）
     if (mFailedAssets.find(asset_id) != mFailedAssets.end()) {
+        return nullptr;
+    }
+    std::map<std::string, SDL_Texture *>::iterator it = mTextures.find(asset_id);
+    if (it != mTextures.end()) {
+        return it->second;
+    }
+    if (mResolveAsset == nullptr) {
+        mFailedAssets.insert(asset_id);
+        printf("VNView: %s resolver missing asset=%s\n", kind, asset_id.c_str());
+        return nullptr;
+    }
+    const std::string path = mResolveAsset(asset_id, mResolveContext);
+    if (path.empty()) {
+        mFailedAssets.insert(asset_id);
+        printf("VNView: %s asset not found: %s\n", kind, asset_id.c_str());
+        return nullptr;
+    }
+    SDL_Texture *tex = loadTexture(mRen, path.c_str());
+    if (tex == nullptr) {
+        mFailedAssets.insert(asset_id);
+        printf("VNView: %s load failed: %s\n", kind, path.c_str());
+        return nullptr;
+    }
+    return mTextures.insert(std::make_pair(asset_id, tex)).first->second;
+}
+
+void VnView::renderBackground() {
+    // 静态背景铺满屏幕；缩放/过渡不属于 M3
+    SDL_Texture *tex = textureForAsset(mStage.presentation().background_asset_id,
+                                       "background");
+    if (tex != nullptr) {
+        SDL_RenderCopyEx(mRen, tex, nullptr, nullptr, 0, nullptr, SDL_FLIP_NONE);
+    }
+}
+
+void VnView::renderCg() {
+    SDL_Texture *tex = textureForAsset(mStage.presentation().cg_asset_id, "cg");
+    if (tex != nullptr) {
+        SDL_RenderCopyEx(mRen, tex, nullptr, nullptr, 0, nullptr, SDL_FLIP_NONE);
+    }
+}
+
+void VnView::renderCharacters() {
+    const std::vector<presentation::CharacterSpec> &specs =
+        mStage.presentation().characters;
+    if (specs.empty()) {
         return;
     }
-
-    std::map<std::string, SDL_Texture *>::iterator it = mTextures.find(asset_id);
-    if (it == mTextures.end()) {
-        if (mResolveAsset == nullptr) {
-            mFailedAssets.insert(asset_id);
-            printf("VNView: background resolver missing asset=%s\n", asset_id.c_str());
-            return;
-        }
-        const std::string path = mResolveAsset(asset_id, mResolveContext);
-        if (path.empty()) {
-            mFailedAssets.insert(asset_id);
-            printf("VNView: background asset not found: %s\n", asset_id.c_str());
-            return;
-        }
-        SDL_Texture *tex = loadTexture(mRen, path.c_str());
-        if (tex == nullptr) {
-            mFailedAssets.insert(asset_id);
-            printf("VNView: background load failed: %s\n", path.c_str());
-            return;
-        }
-        it = mTextures.insert(std::make_pair(asset_id, tex)).first;
+    // 按 slot 字典序遍历，保证多个立绘的绘制顺序稳定
+    std::map<std::string, presentation::CharacterSpec> by_slot;
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        by_slot[specs[i].slot] = specs[i];
     }
-    // 静态背景铺满屏幕；缩放/过渡不属于 M3
-    SDL_RenderCopyEx(mRen, it->second, nullptr, nullptr, 0, nullptr, SDL_FLIP_NONE);
+    for (std::map<std::string, presentation::CharacterSpec>::const_iterator it =
+             by_slot.begin(); it != by_slot.end(); ++it) {
+        const presentation::CharacterSpec &spec = it->second;
+        const std::string &asset_id = spec.appearance_id.empty()
+                                          ? spec.actor_id
+                                          : spec.appearance_id;
+        SDL_Texture *tex = textureForAsset(asset_id, "character");
+        if (tex == nullptr) {
+            continue;
+        }
+        int w = 0;
+        int h = 0;
+        if (SDL_QueryTexture(tex, nullptr, nullptr, &w, &h) < 0 || h <= 0) {
+            continue;
+        }
+        // 高度 720 等比缩放；水平居中、底部对齐
+        const int dst_h = kScreenH;
+        const int dst_w = static_cast<int>((static_cast<long long>(w) * kScreenH) / h);
+        SDL_Rect dst = {(kScreenW - dst_w) / 2, kScreenH - dst_h, dst_w, dst_h};
+        if (spec.dimmed) {
+            SDL_SetTextureAlphaMod(tex, 128);
+        }
+        SDL_RenderCopyEx(mRen, tex, nullptr, &dst, 0, nullptr, SDL_FLIP_NONE);
+        if (spec.dimmed) {
+            SDL_SetTextureAlphaMod(tex, 255);
+        }
+    }
 }
 
 void VnView::renderBody() {
@@ -212,13 +329,18 @@ void VnView::renderBody() {
     const size_t start = mStage.page() * page_size;
     const SDL_Color body = {234, 238, 248, 255};
     const std::vector<std::string> &lines = mStage.displayLines();
+    // 页内 revealed 必须换成全局序号再截断，否则多页时会取错前缀
+    const std::vector<std::string> visible =
+        presentation::VisiblePrefix(lines, revealedCharIndex());
     int y = kBodyTop;
     for (size_t i = 0; i < page_size; ++i) {
         const size_t index = start + i;
-        if (index >= lines.size()) {
+        if (index >= lines.size() || index >= visible.size()) {
             break;
         }
-        drawText(mRen, mFont, lines[index].c_str(), kTextX, y, body);
+        if (!visible[index].empty()) {
+            drawText(mRen, mFont, visible[index].c_str(), kTextX, y, body);
+        }
         y += kLineH;
     }
 }
@@ -274,11 +396,11 @@ void VnView::renderHud() {
     drawText(mRen, mFont, left, kTextX, kHudY, dim);
 
     // 右：按键提示
-    const char *hint = "A:翻页  B:末页";
+    const char *hint = "A:翻页  B:末页  X:存档";
     if (mStage.kind() == StepResult::Kind::NeedChoice) {
-        hint = "上下:选择  A:确认  B:末页";
+        hint = "上下:选择  A:确认  B:末页  X:存档";
     } else if (mStage.kind() == StepResult::Kind::Ended) {
-        hint = "A:结束";
+        hint = "A:结束  X:存档";
     }
     int w = 0;
     int h = 0;

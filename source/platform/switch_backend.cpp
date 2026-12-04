@@ -85,6 +85,24 @@ public:
     virtual void setVolumes(int bgm_0_100, int se_0_100) {
         Mix_VolumeMusic(MapVolume(bgm_0_100));
         Mix_Volume(-1, MapVolume(se_0_100));
+        se_volume_ = se_0_100;
+    }
+
+    virtual void playVoice(const std::string &path, bool interrupt_previous) {
+        if (path.empty()) {
+            return;
+        }
+        Mix_Chunk *chunk = FindOrLoadVoiceChunk(path);
+        if (chunk == nullptr) {
+            owner_->log((std::string("VOICE_LOAD_FAIL ") + path).c_str());
+            return;  // 语音加载失败非致命：不打断游戏流程
+        }
+        if (interrupt_previous) {
+            Mix_HaltChannel(0);
+        }
+        // channel 0 专供语音；用 0..100 → 0..128 映射，不传原始 0..100 给 Mix_Volume
+        Mix_Volume(0, MapVolume(se_volume_));
+        Mix_PlayChannel(0, chunk, 0);
     }
 
     virtual const std::string &activeBgmPath() const {
@@ -104,6 +122,11 @@ public:
             Mix_FreeChunk(it->second);
         }
         chunks_.clear();
+        for (std::map<std::string, Mix_Chunk *>::iterator it = voice_chunks_.begin();
+             it != voice_chunks_.end(); ++it) {
+            Mix_FreeChunk(it->second);
+        }
+        voice_chunks_.clear();
     }
 
 private:
@@ -135,10 +158,26 @@ private:
         return chunk;
     }
 
+    // 语音使用独立 chunk 缓存：SE 的 Mix_VolumeChunk 不会改动语音音量
+    Mix_Chunk *FindOrLoadVoiceChunk(const std::string &path) {
+        std::map<std::string, Mix_Chunk *>::iterator it = voice_chunks_.find(path);
+        if (it != voice_chunks_.end()) {
+            return it->second;
+        }
+        Mix_Chunk *chunk = Mix_LoadWAV(path.c_str());
+        if (chunk == nullptr) {
+            return nullptr;
+        }
+        voice_chunks_[path] = chunk;
+        return chunk;
+    }
+
     SwitchBackend *owner_;
     std::string active_;
+    int se_volume_ = 80;
     std::map<std::string, Mix_Music *> musics_;
     std::map<std::string, Mix_Chunk *> chunks_;
+    std::map<std::string, Mix_Chunk *> voice_chunks_;
 };
 
 // ---- PlatformBackend 实现 --------------------------------------------------
@@ -217,6 +256,7 @@ bool SwitchBackend::init() {
         log("S7 MIX_OPEN_FAIL");
     } else {
         Mix_AllocateChannels(8);
+        Mix_ReserveChannels(1);  // channel 0 专供语音；SE 用 -1 自动选未保留通道
         mixer_ok_ = true;
         audio_ = new (std::nothrow) SwitchAudioSink(this);
         if (audio_ == nullptr) {
@@ -317,6 +357,7 @@ platform::InputMask SwitchBackend::pollInput() {
     if (down & HidNpadButton_Left) mask |= platform::kInputLeft;
     if (down & HidNpadButton_Right) mask |= platform::kInputRight;
     if (down & HidNpadButton_Plus) mask |= platform::kInputPlus;
+    if (down & HidNpadButton_X) mask |= platform::kInputSave;
     return mask;
 }
 
