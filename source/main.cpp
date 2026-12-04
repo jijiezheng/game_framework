@@ -11,6 +11,9 @@
 #include <vector>
 
 #include "assets.h"
+#include "gamepack/game_pack.h"
+#include "manifest/manifest.h"
+#include "platform/filesystem_provider.h"
 #include "textutil.h"
 #include "vnview.h"
 
@@ -19,9 +22,6 @@ namespace {
 constexpr int kScreenW = 1280;
 constexpr int kScreenH = 720;
 constexpr int kFontSize = 30;
-
-// v3.1 剧本图路径（唯一入口，写死在这里）
-const char *kScriptPath = "romfs:/script/story.v31.graph.json";
 
 bool initVideo(SDL_Window **win, SDL_Renderer **ren) {
     logStep("V1 SDL_Init video");
@@ -87,7 +87,23 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    TTF_Font *font = loadFont("romfs:/font/NotoSansSC.otf", kFontSize);
+    // 游戏包根目录由平台组装层指定；入口与资源路径只从 manifest 读取
+    const std::string root = "romfs:/";
+    FilesystemResourceProvider provider;
+    GamePack pack;
+    std::string err;
+    if (!LoadGamePack(root, provider, pack, err)) {
+        logStep("G2 MANIFEST_FAIL");
+        logStep(err.c_str());
+        assetsShutdown();
+        SDL_DestroyRenderer(ren);
+        SDL_DestroyWindow(win);
+        SDL_Quit();
+        return 1;
+    }
+
+    const std::string font_path = JoinPath(root, pack.manifest.font);
+    TTF_Font *font = loadFont(font_path.c_str(), kFontSize);
     if (font == nullptr) {
         logStep("G3 FONT_FAIL");
         assetsShutdown();
@@ -98,15 +114,21 @@ int main(int argc, char **argv) {
     }
 
     VnView view(ren, font);
-    if (!view.load(kScriptPath)) {
-        logStep("G4 SCRIPT_FAIL");
+    // M1 的 VnView::load 仍只接受路径；图先经 LoadGraphFromPack 校验，
+    // 路径本身来自 manifest，框架侧没有硬编码剧本名。
+    Graph graph;
+    const std::string script_path = JoinPath(root, pack.manifest.entry);
+    if (!LoadGraphFromPack(pack, provider, graph, err) || !view.load(script_path)) {
         // 停在错误画面上，方便实机上看清失败原因
+        const std::string message = err.empty() ? view.lastError() : err;
+        logStep("G4 SCRIPT_FAIL");
+        logStep(message.c_str());
         while (appletMainLoop()) {
             padUpdate(&pad);
             if (padGetButtonsDown(&pad) & HidNpadButton_Plus) {
                 break;
             }
-            renderFatal(ren, font, view.lastError());
+            renderFatal(ren, font, message);
         }
         TTF_CloseFont(font);
         assetsShutdown();

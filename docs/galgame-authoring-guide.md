@@ -2,7 +2,7 @@
 
 > 面向：在本仓库框架上开发**新游戏**的剧本作者与工程开发者。
 > 依据：`source/core/` 的实际实现（不是设计稿），所有字段名与行为均可在代码中核对。
-> 最后核对：2026-12-04，对应提交 `25fc7b7`。§5 的编译命令与 §5.3、§6 的数据均在本机实测过。
+> 最后核对：2026-12-04（Task 4 迁出与入口接线后）。§5 的编译命令与 §5.3、§6 的数据均在本机实测过。
 
 **配套文档**：
 
@@ -20,9 +20,11 @@
 | 核心 `source/core/` | ✅ 完成 | 平台无关，110 个 host 单测，aarch64 交叉编译通过 |
 | 表现层 | ⚠️ 实现就绪、数据为空 | `source/vnview.*` 只做黑底白字 + 翻页 + 选项；`source/presentation/content.h` 已能解析 v3.1 的 scene / audio / media / dialogue / interaction / systemFlags 六块，`cue.h` 的字中音效调度也有单测，但**当前剧本没有这些指令**，所以画面和声音都没接上 |
 
-`source/main.cpp` 现在跑的是 v3.1 剧本图，路径 `romfs:/script/story.v31.graph.json`。旧的 v1 指令流引擎（`vn.cpp` / `vn.h`）**已从仓库删除**；`romfs/script/story.json` 仍是遗留脚手架，主流程不使用。
+`source/main.cpp` 通过 `LoadGamePack("romfs:/", ...)` 加载游戏包 manifest：剧本入口由 `manifest.entry` 指定，字体由 `manifest.font` 指定，框架侧没有写死剧本名。v1 指令流路线已废弃；`story.json` 只作为遗留脚手架留在独立游戏包目录中，主流程不使用。
 
-**结论**：能编译、能跑、能在实机上翻页和选项，也能走到结局（三种选项策略中「按步数轮换」到达 `NANA_M08`，27 步）。但**当前的瓶颈不在核心，而在「契约数据 → 表现层消费」这条闭环**：解析器已就绪，剧本里却没有 scene / audio 数据。
+真实游戏数据（剧本、图片、字体）**已迁到仓库外的独立游戏包目录** `F:/ai/game_dev-gamepack/`，仓库 `romfs/` 只剩 `.gitkeep`。因此当前 `.nro` 不含游戏数据，实机会在 manifest 加载处停止——这是 M1 的预期边界，真实包加载留到 M5 平台后端实现后验证。
+
+**结论**：在迁出之前，框架能编译、能跑、能在实机上翻页和选项，也能走到结局（三种选项策略中「按步数轮换」到达 `NANA_M08`，27 步）。但**瓶颈不在核心，而在「契约数据 → 表现层消费」这条闭环**：解析器已就绪，剧本里却没有 scene / audio 数据。
 
 > 剧本文件由转换器频繁重新生成，本文档里的具体数量都标注了实测时间。当前这份（2026-12-04 11:15 实测）是 **694 节点 / 1057 边 / 0 ERROR / 297 WARNING**。
 
@@ -31,27 +33,29 @@
 ## 1. 目录约定
 
 ```
-romfs/
-  script/
-    story.v31.graph.json v3.1 剧本图（唯一入口，路径写死在 main.cpp 第 24 行）
-    story.json           v1 指令流脚本（旧脚手架遗留，主流程已不使用）
-  gfx/
-    bg/                  背景图（当前只有 v1 demo 的 3 张占位图）
-    char/                立绘（同上）
-  font/
-    NotoSansSC.otf       中文字体（表现层用 30px 打开，16.4 MB）
-tools/
-  graph_check/           剧本校验 CLI（独立的 CMake 工程）
+romfs/                    仓库内只保留 .gitkeep；真实数据已迁出
 source/
-  main.cpp               平台初始化 + 主循环
+  main.cpp               平台初始化 + 主循环；包 root "romfs:/" 在此指定，入口从 manifest 读
   vnview.h/.cpp          v3.1 表现层：解析 content_raw、翻页、选项
   assets.* textutil.*    资源加载 / UTF-8 换行与测量
+  manifest/              manifest.json 契约解析
+  platform/              资源提供者接口与文件系统实现
+  gamepack/              manifest + 资源提供者驱动的包加载
 source/core/             核心（不要在这里放任何剧情/资源名）
+
+F:/ai/game_dev-gamepack/  独立游戏包目录（仓库外，不纳入 git）
+  manifest.json          标题 / 入口 / 字体 / 资源目录 / 版本要求
+  script/
+    story.v31.graph.json v3.1 剧本图（入口由 manifest.entry 指定）
+    story.json           v1 指令流脚本（旧脚手架遗留，主流程已不使用）
+    story.graph.json     v1 剧本图（旧转换产物，保留）
+  gfx/bg/ char/          背景图与立绘
+  font/NotoSansSC.otf    中文字体（表现层用 30px 打开，16.4 MB）
 ```
 
-`Makefile` 里 `SOURCES := source source/core`，`INCLUDES := include source`——核心必须一起编进来，且表现层用 `#include "core/xxx.h"` 引核心头文件。
+`Makefile` 里 `SOURCES := source source/core source/manifest source/platform source/gamepack`，`INCLUDES := include source`——核心必须一起编进来，且表现层用 `#include "core/xxx.h"` 引核心头文件。
 
-`romfs/` 整个目录会被打包进 `.nro`。**资源体积直接等于产物体积**：字体 16.4 MB + 剧本 8.2 MB ≈ 24 MB，`.nro` 现在是 26 MB。
+`romfs/` 整个目录会被打包进 `.nro`。M1 起真实数据已从仓库迁出，`.nro` 不再包含剧本和字体；M5 平台后端完成后才会把游戏包挂到运行时资源根。
 
 ---
 
@@ -316,16 +320,16 @@ id 只要全局唯一即可，但**保持可读性**对排查兜底链、死端�
 
 | 类型 | 路径 | 规格 | 现状 |
 | --- | --- | --- | --- |
-| 背景 | `romfs/gfx/bg/*.png` | 1280×720，PNG | 表现层按全屏铺满绘制 |
-| 立绘 | `romfs/gfx/char/*.png` | 高度 720，宽度按比例，PNG 带透明 | 表现层水平居中、底部对齐 |
+| 背景 | 游戏包 `gfx/bg/*.png`（`manifest.bg_dir`） | 1280×720，PNG | 表现层按全屏铺满绘制 |
+| 立绘 | 游戏包 `gfx/char/*.png` | 高度 720，宽度按比例，PNG 带透明 | 表现层水平居中、底部对齐 |
 
 立绘尺寸不是强制的，表现层按 `高度=720` 等比缩放。**建议**立绘原始高度就是 720，避免运行时缩放损失画质。
 
 ### 4.2 字体
 
-`romfs/font/NotoSansSC.otf`，表现层以 **30px** 打开。
+游戏包 `font/NotoSansSC.otf`（路径由 `manifest.font` 指定），表现层以 **30px** 打开。
 
-- 全量 CJK 字体约 10 MB，是 `.nro` 体积的主要来源。要压体积就做子集化（只保留剧本用到的字符），能降到 1–2 MB。
+- 全量 CJK 字体约 10 MB，之前是 `.nro` 体积的主要来源；迁出后它只占游戏包体积。要压体积就做子集化（只保留剧本用到的字符），能降到 1–2 MB。
 - 剧本文本必须是 **UTF-8**。
 
 ### 4.3 音频
@@ -355,7 +359,7 @@ JSON 文件用 **UTF-8 无 BOM**。带 BOM 会让 `json::parse` 在部分实现�
 ⚠️ **当前状态（2026-12-04 11:56 实测）**：`tools/graph_check/` 目录**已从仓库移除**，`tests/CMakeLists.txt` 里也没有 graph_check target。仓库里只剩一个编好的 `tests/build/graph_check.exe`，可以直接跑：
 
 ```bash
-./tests/build/graph_check.exe romfs/script/story.v31.graph.json
+./tests/build/graph_check.exe F:/ai/game_dev-gamepack/script/story.v31.graph.json
 ```
 
 它是用旧版加载器编的，但校验规则与当前一致（实测 **0 errors / 237 warnings**）。要重建校验器，需要先把 `tools/graph_check/main.cpp` 和对应 CMake 配置加回来；下面是当时的构建方式，供恢复时参考。
@@ -365,7 +369,7 @@ JSON 文件用 **UTF-8 无 BOM**。带 BOM 会让 `json::parse` 在部分实现�
 ```bash
 cmake -S tools/graph_check -B tools/graph_check/build -G Ninja
 cmake --build tools/graph_check/build
-./tools/graph_check/build/graph_check romfs/script/story.v31.graph.json
+./tools/graph_check/build/graph_check F:/ai/game_dev-gamepack/script/story.v31.graph.json
 ```
 
 > Windows 下如果 CMake 报 `RC Pass 1 ... no such file or directory`，是 `rc.exe` / `mt.exe` 没被找到，
@@ -545,7 +549,7 @@ D2_G06  D2_G07  D4_J11&12  EXTRA  GOOD_01&02  STAFF_ROLL  STITLE
 
 **⑥ 每个 `presentation` 节点的选项数（纯人工）**
 
-去重后当前剧本是 2 选项 ×18 节点、4 选项 ×4 节点、5 选项 ×3 节点。**单节点超过 4 个选项时**要确认是不是又把多轮对话压平到一屏了——这是 §3.1 节点粒度问题的直接症状，校验器无法判断"4 个选项"到底是设计还是转换事故。
+当前剧本是 2 选项 ×18 节点、4 选项 ×4 节点、5 选项 ×3 节点。**单节点超过 4 个选项时**要确认是不是又把多轮对话压平到一屏了——这是 §3.1 节点粒度问题的直接症状，校验器无法判断"4 个选项"到底是设计还是转换事故。
 
 ---
 
@@ -620,7 +624,6 @@ D2_G00 → D2_J01 → D2_G00 ↺
 13. **孤儿节点** —— 没有入边、从入口不可达；转换器合并块/拆分块同时保留是典型来源 → `UNREACHABLE_NODE`
 14. **锁定的选项不写 `locked_hint`** —— 玩家看到点不动的灰条却不知为何 → `LOCKED_WITHOUT_HINT`
 15. **有边指回 `entry_node_id`** —— 流程会从头重开，永远走不到结局 → `ENTRY_NODE_CYCLE`（§5.3 ⑦）
-16. **`lines[]` 里同一条源文本连发两次** —— 玩家看到"上下两句一模一样"。判据：相邻两条 `line` 号相同、`jp`/`zh` 全等、`off` 只差 10 字节，且**下一个行号被跳过**（`line` 序列呈 `12, 12, 14`）。这是抽取侧的产物，校验器查不出来（每条记录单独看都合法）。**该问题已在转换器侧修复**：2026-12-04 03:50 之后重生成的剧本中此类重复为 0（29207 行全部唯一）。曾短暂加过表现层去重，现随 `vnview.cpp` 重写一并移除——数据修好了就不需要兜底。
 
 ---
 
@@ -633,10 +636,10 @@ D2_G00 → D2_J01 → D2_G00 ↺
 5. **配兜底**：每个 `presentation` 给 `fallback_target_id`，图级再配一个。**兜底目标绝不能是入口节点**
 6. **跑校验**：`graph_check`，ERROR 清零，WARNING 逐条判断（§5.1 有完整码表）；只剩 §5.3 的 ⑤⑥ 需要人工拍板
 7. **补表现层**：仓库里已有一份最小实现 `source/vnview.*` 可以照抄或直接扩展——它演示了三个 API 的正确调用顺序、`content_raw` 的解析方式、以及 `selectable` / `locked_hint` 的渲染
-8. **编译**：双击 `build.bat`，产出 `game_dev.nro`（全量约 24 秒）
+8. **编译**：双击 `build.bat`，产出 `game_dev.nro`（全量约 24 秒）。M1 起游戏数据在仓库外，`romfs/` 只剩 `.gitkeep`，所以 `.nro` 不含剧本/字体；剧本或资源内容变化后必须 `make clean && make`，增量 make 会打包旧数据
    - **必须走 devkitPro 自己的 MSYS2 shell**，不要在本机 Git Bash / cmd 里直接 `make`。`build.bat` 就是 `"F:\devkitPro\usr\bin\bash.exe" -lc "cd /f/ai/game_dev && make"`，只有在这个 shell 里 `DEVKITPRO=/opt/devkitpro` 才是有效挂载点
    - 在外部 shell 里直接 `make` 会踩两个坑：① `base_tools` 用 `sed 's/^\([a-zA-Z]\):/\/\1/'` 从 `DEVKITPRO` 推导 `DEVKITPATH`，本机 MSYS2 的 `sed` 会吃掉 `\/` 转义导致 `DEVKITPATH` 变成空串，于是 `portlibs` 头文件和编译器路径全丢；② make 不把 `TMP`/`TEMP`/`TMPDIR` 传给子进程，gcc 退回 `C:\WINDOWS` 建临时文件并报 `Cannot create temporary file in C:\WINDOWS\`
-9. **实机验证**：`.nro` 拷到 SD 卡，通过 hbmenu 启动（**按住 R 点开已装游戏**的方式进入，否则 HID 权限不完整）
+9. **实机验证**：`.nro` 拷到 SD 卡，通过 hbmenu 启动（**按住 R 点开已装游戏**的方式进入，否则 HID 权限不完整）。M1 预期在 manifest 加载处停止（`sdmc:/game_dev.log` 里为 `G2 MANIFEST_FAIL`），真实包加载留到 M5 平台后端实现后验证
 
 ---
 
