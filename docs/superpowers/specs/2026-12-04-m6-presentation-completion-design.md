@@ -195,15 +195,20 @@ std::size_t PageCharOffset(const std::vector<std::string>& lines,
                            std::size_t page, std::size_t page_size); // 全局起始字符偏移
 std::size_t PageCharCount(const std::vector<std::string>& lines,
                           std::size_t page, std::size_t page_size);  // 本页字符数
-// 渲染截断的唯一可测入口：返回 displayLines 到全局字符序号 revealed 为止的可见子串集合
+// 渲染截断的唯一可测入口：参数 global_revealed 是全局字符序号，返回按该序号截断的每行子串
 std::vector<std::string> VisiblePrefix(const std::vector<std::string>& lines,
-                                       std::size_t revealed);
+                                       std::size_t global_revealed);
 ```
 - `advance()` 用 `carry_ms += scaled_delta_ms`，每满 `1000/30` 毫秒出一个字符（整数除法，
   按倍率已缩放后的 ms 计）。
-- **`charIndex` 语义锁死**：`Stage::revealChars(n)` 的 `n` 是 `displayLines` 拼起来后的
-  **全局 UTF-8 字符序号**（折行后的行相连，不含 `\n`），与 `content.h:284` 里 `charIndex`
-  的解析口径一致。`PageCharOffset` 用 `detail::Utf8CharBytes` 逐字符计数，host 可测。
+- **两个「revealed」语义必须分清**（审查复核发现的自相矛盾，这里锁死）：
+  - `Typewriter::revealed` / `total` 是**本页**字符数（0..本页 total），换页时归零。
+  - `Stage::revealChars(n)` 与 `VisiblePrefix(lines, global_revealed)` 的参数是**全局**
+    UTF-8 字符序号（折行后各行相连，不含 `\n`）。
+  - 换算公式只有一处：`global = PageCharOffset(lines, page, pageSize) + mTypewriter.revealed`。
+    `cue` 触发与渲染截断都用它，禁止各自另算。
+- **`charIndex` 语义**：与 `content.h:284` 的解析口径一致，指上述全局序号。`PageCharOffset`
+  用 `detail::Utf8CharBytes` 逐字符计数，host 可测。
 - `content.h` 当前把 `charIndex <= 0` 一律解析为 0（`content.h:284`），即「显示第 1 个字符时
   触发」与「未指定」无法区分。本里程碑不改解析器（避免破坏契约），作者指南补充说明：
   `charIndex` 从 1 起；写 0 等价于 1。
@@ -219,7 +224,10 @@ std::vector<std::string> VisiblePrefix(const std::vector<std::string>& lines,
   不经过 `VnView`，语音永远不会触发。
 - `update()`：原始 `ms` 经 `mPace.scaledDeltaMs()` 后同时喂 `mStage.advanceTime()` 与
   `mTypewriter.advance()`；每次新增字符后算全局偏移并调 `stage.revealChars(global)`。
-- `renderBody()`：按 `mTypewriter.revealed()` 截断每行（UTF-8 安全），未显部分不画。
+- `renderBody()`：先算 `global = PageCharOffset(...) + mTypewriter.revealed()`，
+  再取 `VisiblePrefix(mStage.displayLines(), global)` 的返回集合，按 `mStage.page()` /
+  `mStage.pageSize()` 画当前页那些行，未显部分不画。禁止直接用 `mTypewriter.revealed()`
+  当全局序号（多页时会取错前缀）。
 - `renderCharacters()`：按 slot 字典序遍历快照 characters，取 appearanceId/actorId 解析路径，
   高度 720 等比缩放、水平居中、底部对齐；dimmed 设 alpha 128。
 - `renderCg()`：`cg_asset_id` 非空时全屏铺满，复用 `mTextures` / `mFailedAssets`。
@@ -262,8 +270,10 @@ typedef void (*PlayVoiceFn)(const std::string& asset_id,
   纯虚扩展不会破坏 host 测试。
 - 实现：固定 channel 0；`init()` 里 `Mix_ReserveChannels(1)`；`interrupt_previous` 时
   `Mix_HaltChannel(0)`；`Mix_LoadWAV` chunk 按路径缓存，`Mix_PlayChannel(0, chunk, 0)`。
-- 音量：播放前 `Mix_Volume(0, se_volume)`（channel 级，避免 `Mix_VolumeChunk` 影响同一
-  chunk 被 SE 复用时的音量）。
+- 音量：播放前 `Mix_Volume(0, MapVolume(se_volume))`，`MapVolume` 是 `switch_backend.cpp`
+  既有的 0..100 → 0..128 SDL 映射（`setVolumes` 已用它）。写入 `se_volume` 的 0..100 值不得
+  直接喂给 `Mix_Volume`（会超范围）。channel 级音量避免 `Mix_VolumeChunk` 影响同一 chunk
+  被 SE 复用时的音量。
 - 非 WAV 加载失败静默跳过并 `log()`，不 Fatal。
 - `shutdown()` 释放缓存 chunk。
 
