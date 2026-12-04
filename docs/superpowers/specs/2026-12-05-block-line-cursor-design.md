@@ -131,8 +131,9 @@
 
 - A（采用）：`onAfterRestore` 流程——① 校验 `vn.line_node_id == step.node_id`，不匹配则
   `c=0`；② 钳制 `c` 到 `[0, lineCount)`；③ 由 `line_starts[c]` 反算 `mPage`；④ 重新
-  `configure(PageCharCount(...))` 并 `revealAll()`；⑤ 把 `c` 之前行的 cue 标记为已触发
-  但不补播，`c` 之后行的 cue 保持未触发；⑥ 背景过渡仍抑制（M6 R6）。
+  `configure(PageCharCount(...))` 并 `revealAll()`；⑤ 把 `c` 及之前行（`line <= c`）的 cue
+  标记为已触发但不补播，`c` 之后行的 cue 保持未触发——当前行已被玩家看到，其 at_char cue
+  必须一并静默，否则 `revealAllText()` 内的 `revealChars()` 会重播；⑥ 背景过渡仍抑制（M6 R6）。
 - B：恢复时整页全显且游标归零。代价：丢块内进度，即当前缺陷。
 - C：恢复时重放块内 cue。代价：违反恢复静默契约，音效叠加。
 
@@ -155,9 +156,9 @@ cue，若直接用于行游标恢复会吞掉游标之后行的 lineEvents。正
    前缀」由本文档约定而非代码强制，需在作者指南声明。
 3. **持久化**：`CommitSlotSave → LoadSlotSave` 往返后 `(vn.line_node_id, c)` 不变；
    `RewindStore` 快照恢复后，若快照 node_id 与当前节点一致则 `c` 保留，否则清零。
-4. **恢复静默**：读档/回溯后，`c` 之前行的 cue 全部 `triggered=true` 且播放回调调用次数为 0；
-   `c` 之后行的 cue 仍为未触发；SE / voice / BGM 回调均不重播。打字机必须按恢复页重新
-   `configure` 后 `revealAll`，不得沿用上页 `total`。
+4. **恢复静默**：读档/回溯后，`c` 及之前行（`line <= c`）的 cue 全部 `triggered=true` 且播放回调
+   调用次数为 0；`c` 之后行的 cue 仍为未触发；SE / voice / BGM 回调均不重播。打字机必须按恢复页
+   重新 `configure` 后 `revealAll`，不得沿用上页 `total`。
 5. **块边界**：`Advance` 在非末折行页只改页与可能的 `c`，不调用 `SubmitAdvance`；在末页才
    提交核心边。打字机未完时 Advance 只全显本页，不改 `c`。
 6. **空块**：`L=0` 的块不产生行，`c=0`，`NeedChoice` / `auto` 边语义不变；`pageCount()` 为 1。
