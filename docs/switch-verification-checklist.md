@@ -6,34 +6,28 @@
 
 ---
 
-## 0. 事实前提（先读，避免白做）
+## ✅ 已备好的验证包 —— 直接用这个，不用自己构建
 
-- **样例包 `examples/sample_gamepack` 没有真实语音 cue**：manifest 里注册了 `voice_sample`（指向 `audio/se_click.wav`），但样例剧本 `story.graph.json` 的 `audio` 只有 BGM 与 SE，**没有任何 `voice` 字段**。所以直接用样例包**听不到语音**。
-- **真实包 `F:/ai/game_dev-gamepack` 也没有语音**：`manifest.assets` 为空 `{}`，`story.v31.graph.json` 无任何 `voice` 字段，且无 `audio/` 目录。
-- 因此：**"语音听感"验证需要一份带语音 cue 的测试包**。两种做法，二选一：
-  - **A（推荐，零改仓库）**：临时在样例包剧本第一个节点 `SMP_01` 的 `audio` 里加一条 voice 指向已注册的 `voice_sample`，构建验证后还原剧本文件（见第 1 节步骤 4）。
-  - **B**：用你自己已有、含 `audio.voice.assetId` 且资源为 WAV 的真实游戏包，按它自带的 manifest 构建。
-- BGM / SE / 存档 / 背景过渡用**原样样例包**即可验证，不需要语音 cue。
+**`F:/ai/game_dev/game_dev-verify.nro`**（约 10.4 MB，已在 devkitPro 构建通过）
+这是专门为本清单制作的验证包，已包含：
+
+- 样例包的 BGM / SE / 背景 / 字体 / 极小剧本；
+- **两段真实可听辨的语音**：`voice_a`（440Hz，1.2 秒，挂 `SMP_01`）与 `voice_b`（660Hz，1.2 秒，挂 `SMP_02`），均设 `interruptPrevious=true`，可直接测听感与打断；
+- 首节点 `crossfade / 400ms` 背景过渡。
+
+仓库源码已还原到干净状态（验证用的语音 WAV 与剧本改动都已撤回），这个 nro 是留档副本，不会被日常构建覆盖。
+
+**你只需一步**：把 `F:/ai/game_dev/game_dev-verify.nro` 拷到 SD 卡 `sd:/switch/game_dev.nro`，然后从第 2 节开始照做。
+
+> 如想自己重建：见文末"附：自行重建验证包"。
 
 ---
 
-## 1. 准备与构建（在 Windows 上）
+## 0. 事实前提（解释为什么用 verify 包）
 
-- [ ] **1.1** 打开 devkitPro MSYS2 shell，构建样例包产物：
-  ```bash
-  "F:/devkitPro/usr/bin/bash.exe" -lc "cd /f/ai/game_dev && make clean && make ROMFS=examples/sample_gamepack"
-  ```
-  确认最后输出 `built ... game_dev.nro`，退出码 0。
-
-- [ ] **1.2**（仅验证语音听感时做；用方案 A）临时给样例剧本加语音 cue：
-  - 编辑 `examples/sample_gamepack/script/story.graph.json`，在 `SMP_01` 的 `audio` 对象中，把现有内容改为同时含 BGM、SE 和下面这条 voice（注意逗号）：
-    ```json
-    "voice": { "assetId": "voice_sample", "interruptPrevious": true }
-    ```
-  - 重新执行 1.1 的构建命令。
-  - **验证完必须把该文件还原**（`git checkout -- examples/sample_gamepack/script/story.graph.json`），避免污染仓库。
-
-- [ ] **1.3** 把 `F:/ai/game_dev/game_dev.nro` 拷到 SD 卡 `sd:/switch/game_dev.nro`。
+- 仓库自带的样例包 `examples/sample_gamepack` **没有真实语音 cue**：manifest 虽注册了 `voice_sample`（指向 0.05 秒的 `se_click.wav`），但样例剧本的 `audio` 只有 BGM 与 SE，没有 `voice` 字段，直接构建**听不到语音**。
+- 真实包 `F:/ai/game_dev-gamepack` 同样无语音：`manifest.assets` 为空 `{}`，剧本无 `voice`，也没有 `audio/` 目录。
+- 所以本清单改用上面准备好的 `game_dev-verify.nro`——它临时加入了可听辨的语音并已编进包，源码侧已还原。
 
 ---
 
@@ -69,10 +63,12 @@
 
 ---
 
-## 5. 语音听感验证（M6，需先完成 1.2）
+## 5. 语音听感验证（M6，用 verify 包）
 
-- [ ] **5.1** 用带语音 cue 的包进入游戏，推进到含 voice 的节点，确认**语音实际出声**（样例包方案 A 下是复用 `se_click.wav` 的短促声，能听到即可）。
-- [ ] **5.2** 连续触发两条语音（推进到下一个含 voice 的节点），确认 **`interruptPrevious=true` 会打断上一条**：第二条响起时第一条立即停止，不重叠。
+verify 包里两条语音：`SMP_01` 是 `voice_a`（440Hz，约 1.2 秒），`SMP_02` 是 `voice_b`（660Hz，约 1.2 秒，音调更高，便于分辨是谁在响）。
+
+- [ ] **5.1** 新游戏进入第一句（SAMPLE line one）时，确认**听到 voice_a 的低音（440Hz）约 1 秒**。
+- [ ] **5.2** 推进到 "SAMPLE final line"（SMP_02）时，确认**听到 voice_b 的高音（660Hz）**；若上一句 voice_a 还没放完，应被立即打断、**两音不重叠**（`interruptPrevious=true`）。
 - [ ] **5.3** 在设置页调低 SE 音量后重进游戏，确认**语音音量随之变小**（设计上语音复用 `se_volume`，无独立音量项）；调回后在 5.4 复核。
 - [ ] **5.4** 结合第 4 节：在含语音的节点按 X 存档 → 回标题读档 → 确认**读档时不重播语音**（静默恢复），只有 BGM 续播。
 - [ ] **5.5** 若语音无声：查 `sdmc:/game_dev.log` 是否有 `VOICE_LOAD_FAIL`（非 WAV 或路径未注册会静默跳过并记日志，不进 Fatal）。
@@ -98,6 +94,18 @@
   - 实际现象 vs 期望现象；
   - 对应日志片段；
   - 手柄是否为 Pro/ Joy-Con、是否按住 R 进入。
+
+---
+
+## 附：自行重建验证包（可选）
+
+verify 包是临时改动 + 构建 + 留档 + 还原的结果。若需重建：
+
+1. 生成两段测试 WAV（Python 标准库即可），放到 `examples/sample_gamepack/audio/voice_a.wav`（440Hz）与 `voice_b.wav`（660Hz）。
+2. 在 `examples/sample_gamepack/manifest.json` 的 `assets` 增加 `voice_a` / `voice_b` 指向这两个文件。
+3. 在 `examples/sample_gamepack/script/story.graph.json` 的 `SMP_01.audio` 加 `"voice":{"assetId":"voice_a","interruptPrevious":true}`；`SMP_02.content` 加 `"audio":{"voice":{"assetId":"voice_b","interruptPrevious":true}}`。
+4. devkitPro shell 执行：`make clean && make ROMFS=examples/sample_gamepack`。
+5. 把 `game_dev.nro` 另存为 `game_dev-verify.nro`，再 `git checkout -- examples/sample_gamepack` 并删除两个临时 WAV，保持仓库干净。
 
 ---
 
