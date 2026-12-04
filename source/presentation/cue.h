@@ -17,7 +17,7 @@ struct SeCue {
     std::string asset_id;
     SeTriggerMode mode = SeTriggerMode::Unknown;
     std::size_t char_index = 0;   // at_char：显示到第几个字符时触发
-    int after_ms = 0;             // after_ms：进入节点后多少毫秒触发
+    int after_ms = 0;             // after_ms：进入所属节点/逻辑行后多少毫秒触发
     double volume = 1.0;
     SkipPolicy skip_policy = SkipPolicy::Skip;
     bool triggered = false;
@@ -31,19 +31,22 @@ typedef void (*PlaySeFn)(const std::string &, double, void *);
 class TypewriterCueDispatcher {
 public:
     TypewriterCueDispatcher()
-        : play_(nullptr), context_(nullptr), elapsed_ms_(0), current_line_(-1) {}
+        : play_(nullptr), context_(nullptr), node_elapsed_ms_(0), elapsed_ms_(0),
+          current_line_(-1) {}
 
     // 换节点时重新装载 cue 列表；所有触发标记清零，当前行待定
     void configure(const std::vector<SeCue> &cues, PlaySeFn play, void *context) {
         cues_ = cues;
         play_ = play;
         context_ = context;
+        node_elapsed_ms_ = 0;
         elapsed_ms_ = 0;
         current_line_ = -1;
     }
 
-    // 进入节点：节点级与第 0 行的立即型 cue 触发，并重置定时基准
+    // 进入节点：节点级与第 0 行的立即型 cue 触发，并重置两套定时基准
     void onEnter() {
+        node_elapsed_ms_ = 0;
         elapsed_ms_ = 0;
         for (size_t i = 0; i < cues_.size(); ++i) {
             if (cues_[i].mode == SeTriggerMode::Immediate &&
@@ -53,7 +56,7 @@ public:
         }
     }
 
-    // 进入新的逻辑行：重置定时基准，触发该行声明的立即型 cue
+    // 进入新的逻辑行：只重置行级定时基准，节点级 after_ms 继续按全节点计时
     void onLineEntered(long long line) {
         current_line_ = line;
         elapsed_ms_ = 0;
@@ -73,12 +76,15 @@ public:
     // 每帧推进时间；节点级与当前行的到期 cue 只触发一次
     void advanceTime(int delta_ms) {
         if (delta_ms > 0) {
+            node_elapsed_ms_ += delta_ms;
             elapsed_ms_ += delta_ms;
         }
         for (size_t i = 0; i < cues_.size(); ++i) {
             SeCue &cue = cues_[i];
+            const long long elapsed =
+                (cue.line < 0) ? node_elapsed_ms_ : elapsed_ms_;
             if (cue.mode == SeTriggerMode::AfterMs && cue.after_ms >= 0 &&
-                static_cast<int>(elapsed_ms_) >= cue.after_ms &&
+                elapsed >= cue.after_ms &&
                 (cue.line < 0 || cue.line == current_line_)) {
                 fire(cue);
             }
@@ -166,7 +172,8 @@ private:
     std::vector<SeCue> cues_;
     PlaySeFn play_;
     void *context_;
-    long long elapsed_ms_;
+    long long node_elapsed_ms_; // 节点级 cue 计时：configure / onEnter 才重置
+    long long elapsed_ms_;      // 行级 cue 计时：onLineEntered 重置
     long long current_line_;
 };
 

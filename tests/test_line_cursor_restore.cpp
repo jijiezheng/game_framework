@@ -282,3 +282,117 @@ TEST(line_events_after_ms_resets_on_line_enter) {
     stage.advanceTime(1000);
     CHECK(plays.ids.size() == 1);
 }
+
+TEST(line_events_voice_bgm_cg_fire_on_line_entry) {
+    Graph graph = MakeChoiceChain({
+        "{\"dialogue\":{\"text\":\"one\\ntwo\\nthree\\nfour\",\"lineEvents\":["
+        "{\"line\":0,\"audio\":{\"bgm\":{\"policy\":\"play\","
+        "\"assetId\":\"bgm_0\",\"fadeMs\":10}},"
+        "\"scene\":{\"cg\":{\"assetId\":\"cg_0\"}}},"
+        "{\"line\":1,\"audio\":{\"bgm\":{\"policy\":\"stop\"},"
+        "\"voice\":{\"assetId\":\"voice_1\",\"interruptPrevious\":false}},"
+        "\"scene\":{\"cg\":{\"assetId\":\"cg_1\"}}},"
+        "{\"line\":2,\"audio\":{\"bgm\":{\"policy\":\"continue\"},"
+        "\"voice\":{\"assetId\":\"voice_2\"}},"
+        "\"scene\":{\"cg\":{\"assetId\":\"cg_2\"}}},"
+        "{\"line\":3,\"audio\":{\"bgm\":{\"policy\":\"mystery\"}},"
+        "\"scene\":{\"cg\":{\"assetId\":\"cg_3\"}}}]}}",
+        "{\"dialogue\":{\"text\":\"end\"}}"});
+    BgmRecord bgm;
+    VoiceRecord voice;
+    PlayRecord plays;
+    Stage stage(StageLayout{100, 1, 1}, FixedMeasure, nullptr, RecordPlay, &plays,
+                RecordBgm, &bgm, RecordVoice, &voice);
+    CHECK(stage.load(graph));
+    CHECK(bgm.events.size() == 1 && bgm.events[0] == "+bgm_0");
+    CHECK(voice.count == 0);
+    CHECK(stage.presentation().cg_asset_id == "cg_0");
+
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.lineCursor() == 1);
+    CHECK(bgm.events.size() == 2 && bgm.events[1] == "-");
+    CHECK(voice.count == 1);
+    CHECK(voice.asset == "voice_1");
+    CHECK(!voice.interrupt);
+    CHECK(stage.presentation().cg_asset_id == "cg_1");
+
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.lineCursor() == 2);
+    // continue 不重发 BGM；voice 按默认 interrupt_previous=true 播放
+    CHECK(bgm.events.size() == 2);
+    CHECK(voice.count == 2);
+    CHECK(voice.asset == "voice_2");
+    CHECK(voice.interrupt);
+    CHECK(stage.presentation().cg_asset_id == "cg_2");
+
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.lineCursor() == 3);
+    // 未知 policy 不播放；没有 voice 的行不重播上一条语音
+    CHECK(bgm.events.size() == 2);
+    CHECK(voice.count == 2);
+    CHECK(stage.presentation().cg_asset_id == "cg_3");
+}
+
+TEST(line_events_restore_applies_cg_without_audio) {
+    Graph graph = MakeChoiceChain({
+        "{\"dialogue\":{\"text\":\"aaa\\nbbb\",\"lineEvents\":["
+        "{\"line\":0,\"audio\":{\"bgm\":{\"policy\":\"play\","
+        "\"assetId\":\"bgm_0\"},\"voice\":{\"assetId\":\"voice_0\"}},"
+        "\"scene\":{\"cg\":{\"assetId\":\"cg_0\"}}},"
+        "{\"line\":1,\"audio\":{\"bgm\":{\"policy\":\"play\","
+        "\"assetId\":\"bgm_1\"},\"voice\":{\"assetId\":\"voice_1\"}},"
+        "\"scene\":{\"cg\":{\"assetId\":\"cg_1\"}}}]}}",
+        "{\"dialogue\":{\"text\":\"end\"}}"});
+    RoundtripSaveBackend backend;
+    {
+        PlayRecord plays;
+        BgmRecord bgm;
+        VoiceRecord voice;
+        Stage play(StageLayout{30, 1, 1}, FixedMeasure, nullptr, RecordPlay, &plays,
+                   RecordBgm, &bgm, RecordVoice, &voice);
+        CHECK(play.load(graph));
+        CHECK(play.handle(StageInput::Advance));
+        CHECK(play.lineCursor() == 1);
+        CHECK(play.presentation().cg_asset_id == "cg_1");
+        CHECK(CommitSlotSave(backend, 7, play.session()) == Status::Ok);
+    }
+
+    PlayRecord restored_plays;
+    BgmRecord restored_bgm;
+    VoiceRecord restored_voice;
+    Stage restored(StageLayout{30, 1, 1}, FixedMeasure, nullptr,
+                   RecordPlay, &restored_plays, RecordBgm, &restored_bgm,
+                   RecordVoice, &restored_voice);
+    LoadThenRestore(graph, backend, 7, restored);
+    CHECK(restored.lineCursor() == 1);
+    // 恢复帧的 CG 必须正确，但所有音频回调保持静默
+    CHECK(restored.presentation().cg_asset_id == "cg_1");
+    CHECK(restored_plays.ids.empty());
+    CHECK(restored_bgm.events.empty());
+    CHECK(restored_voice.count == 0);
+    restored.advanceTime(10000);
+    restored.revealChars(999);
+    CHECK(restored_plays.ids.empty());
+    CHECK(restored_bgm.events.empty());
+    CHECK(restored_voice.count == 0);
+}
+
+TEST(node_after_ms_survives_page_advance_without_line_events) {
+    Graph graph = MakeChoiceChain({
+        "{\"audio\":{\"seList\":[{\"assetId\":\"se_node\","
+        "\"trigger\":{\"mode\":\"after_ms\",\"afterMs\":100}}]},"
+        "\"dialogue\":{\"text\":\"aaa\\nbbb\"}}",
+        "{\"dialogue\":{\"text\":\"end\"}}"});
+    PlayRecord plays;
+    Stage stage(StageLayout{30, 1, 1}, FixedMeasure, nullptr, RecordPlay, &plays);
+    CHECK(stage.load(graph));
+    CHECK(stage.content().dialogue.line_events.empty());
+    stage.advanceTime(60);
+    CHECK(plays.ids.empty());
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.lineCursor() == 1);
+    stage.advanceTime(50);
+    CHECK(plays.ids.size() == 1 && plays.ids[0] == "se_node");
+    stage.advanceTime(1000);
+    CHECK(plays.ids.size() == 1);
+}

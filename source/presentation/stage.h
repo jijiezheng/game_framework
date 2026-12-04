@@ -224,6 +224,8 @@ public:
         mCues.setCurrentLine(static_cast<long long>(cursor));
         mCues.markTriggeredSilentlyBeforeLine(static_cast<long long>(cursor));
         writeLineCursor(cursor);
+        // 视觉状态必须匹配恢复帧；音频回调在恢复路径始终静默
+        applyLineEvents(static_cast<long long>(cursor), false);
         mFinished = false;
         mError.clear();
         return true;
@@ -395,6 +397,32 @@ public:
     }
 
 private:
+    // 句级事件：进入声明行时播放 voice/bgm 并更新 CG；恢复路径只更新 CG。
+    // 与节点级一致，BGM 只有 play/stop 会发出回调。
+    void applyLineEvents(long long line, bool with_audio) {
+        const std::vector<LineEventView> &events = mContent.dialogue.line_events;
+        for (size_t i = 0; i < events.size(); ++i) {
+            const LineEventView &event = events[i];
+            if (event.line != line) {
+                continue;
+            }
+            if (with_audio && event.bgm_present && mPlayBgm != nullptr) {
+                const BgmSpec &bgm = event.bgm;
+                if (bgm.policy == "play" || bgm.policy == "stop") {
+                    mPlayBgm(bgm.asset_id, bgm.policy == "play", bgm.fade_ms,
+                             bgm.loop, mBgmContext);
+                }
+            }
+            if (with_audio && event.voice_present && mPlayVoice != nullptr) {
+                mPlayVoice(event.voice.asset_id, event.voice.interrupt_previous,
+                           mVoiceContext);
+            }
+            if (event.cg_present) {
+                mPresentation.cg_asset_id = event.cg_asset_id;
+            }
+        }
+    }
+
     // 把本节点 content 汇入快照：持续字段声明即更新、未声明即保持；
     // 一次性字段每节点先清空再按本节点声明填充。
     void accumulateSnapshot(const ContentView &content) {
@@ -505,6 +533,7 @@ private:
         buildDisplay();
         writeLineCursor(0);
         mCues.onLineEntered(0);
+        applyLineEvents(0, true);
         return true;
     }
 
@@ -582,6 +611,7 @@ private:
         const std::size_t after = lineCursor();
         if (after != before) {
             mCues.onLineEntered(static_cast<long long>(after));
+            applyLineEvents(static_cast<long long>(after), true);
         }
     }
 
