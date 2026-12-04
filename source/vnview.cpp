@@ -51,13 +51,31 @@ void playSe(const std::string &asset_id, double volume, void *) {
     printf("VNView: SE %s vol=%.2f\n", asset_id.c_str(), volume);
 }
 
+// BGM 播放回调：当前只记日志，不接 Mix_PlayMusic（假回调边界）
+void playBgm(const std::string &asset_id, bool play, int fade_ms, bool loop, void *) {
+    printf("VNView: BGM %s %s (fade=%dms loop=%d)\n",
+           play ? "play" : "stop", asset_id.c_str(), fade_ms, loop ? 1 : 0);
+}
+
 } // namespace
 
-VnView::VnView(SDL_Renderer *ren, TTF_Font *font)
+VnView::VnView(SDL_Renderer *ren, TTF_Font *font,
+               ResolveAssetPathFn resolve_asset, void *resolve_context)
     : mRen(ren),
       mFont(font),
       mStage(presentation::StageLayout(kTextW, kBodyLines, kChoiceBodyLines),
-             measureText, font, playSe, nullptr) {
+             measureText, font, playSe, nullptr, playBgm, nullptr),
+      mResolveAsset(resolve_asset),
+      mResolveContext(resolve_context) {
+}
+
+VnView::~VnView() {
+    // 只释放本类缓存的纹理；font / renderer 仍由 main 管理
+    for (std::map<std::string, SDL_Texture *>::iterator it = mTextures.begin();
+         it != mTextures.end(); ++it) {
+        SDL_DestroyTexture(it->second);
+    }
+    mTextures.clear();
 }
 
 bool VnView::load(const Graph &graph) {
@@ -120,6 +138,7 @@ void VnView::render() {
         renderError();
         return;
     }
+    renderBackground();
     renderBody();
     renderHud();
     if (mStage.kind() == StepResult::Kind::Ended) {
@@ -127,6 +146,41 @@ void VnView::render() {
         return;
     }
     renderChoices();
+}
+
+void VnView::renderBackground() {
+    const std::string &asset_id = mStage.presentation().background_asset_id;
+    if (asset_id.empty()) {
+        return;
+    }
+    // 负缓存：失败过的 assetId 只尝试一次，后续帧静默跳过绘制（不崩溃、不阻断正文）
+    if (mFailedAssets.find(asset_id) != mFailedAssets.end()) {
+        return;
+    }
+
+    std::map<std::string, SDL_Texture *>::iterator it = mTextures.find(asset_id);
+    if (it == mTextures.end()) {
+        if (mResolveAsset == nullptr) {
+            mFailedAssets.insert(asset_id);
+            printf("VNView: background resolver missing asset=%s\n", asset_id.c_str());
+            return;
+        }
+        const std::string path = mResolveAsset(asset_id, mResolveContext);
+        if (path.empty()) {
+            mFailedAssets.insert(asset_id);
+            printf("VNView: background asset not found: %s\n", asset_id.c_str());
+            return;
+        }
+        SDL_Texture *tex = loadTexture(mRen, path.c_str());
+        if (tex == nullptr) {
+            mFailedAssets.insert(asset_id);
+            printf("VNView: background load failed: %s\n", path.c_str());
+            return;
+        }
+        it = mTextures.insert(std::make_pair(asset_id, tex)).first;
+    }
+    // 静态背景铺满屏幕；缩放/过渡不属于 M3
+    SDL_RenderCopyEx(mRen, it->second, nullptr, nullptr, 0, nullptr, SDL_FLIP_NONE);
 }
 
 void VnView::renderBody() {

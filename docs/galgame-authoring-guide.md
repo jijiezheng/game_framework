@@ -752,3 +752,42 @@ cmake --build "F:/ai/game_dev/tests/build" -j 4 && "F:/ai/game_dev/tests/build/c
 ```
 
 预期 140 个用例、0 失败。其中 `stage_*` 系列覆盖折行/分页、选项锁定、终态 `Dismiss`、错误态与 cue 触发；样例包用例还验证 `LoadGraphFromPack` 与 Stage 的接线。
+
+---
+
+## 12. 演出快照与 M3 边界
+
+M3 在平台无关的 `presentation::Stage` 内维护一份跨节点累积的**演出快照**，通过 `Stage::presentation()` 返回 `const StagePresentation&`；`VnView` 只消费这份快照做 SDL 绘制，不改变 Stage 作为视图状态唯一真源的边界。
+
+### 12.1 持续字段与一次性字段
+
+- **持续字段**（声明即更新、未声明即保持）：`background_asset_id`（空串表示清屏/无背景）、`cg_asset_id`、`characters`（按 `slot` 覆盖或追加，空列表不清空）、`bgm_active` / `bgm_asset_id` / `bgm_fade_ms` / `bgm_loop`。
+- **一次性字段**（每个节点先清空，再按本节点 `content` 声明填充）：`title_card`、`video`、`voice`、`screen_effects`；`node_id` 始终记录当前节点。
+- 背景 `transition` 不进快照：M3 只绘制静态 `background_asset_id`；需要过渡信息时从 `content().scene.background.transition` 读取。
+- **背景图来源链**：剧本 `scene.background.assetId`（样例包为 `bg_sample`）→ manifest 的 `assets` 映射（`bg_sample` → `gfx/bg/sample_bg.png`）→ `JoinPath(root, relative)` 拼出 `romfs:/gfx/bg/sample_bg.png` → `loadTexture`。`main` 把 `ResolveAsset` + `JoinPath` 包装成 `ResolveAssetPathFn` 注入 `VnView`；解析失败或纹理加载失败只记日志并跳过背景，不阻断正文绘制，也不崩溃。错误画面优先：黑底红字分支先返回，背景不会盖到错误画面。
+
+### 12.2 BGM policy 三态
+
+- `play`：`bgm_active = true`，更新 `asset_id` / `fade_ms` / `loop`，并在正常推进时通过 `PlayBgmFn` 请求播放。
+- `stop`：`bgm_active = false`，通过回调请求停止。
+- `continue`（以及未知或未声明的 policy）：快照保持现状，不触发回调。
+
+M3 的 BGM / SE 播放回调都只打日志（假回调），不接 `Mix_PlayMusic` / `Mix_LoadWAV` 的实际播放。
+
+### 12.3 onAfterRestore 静默与重演
+
+读档 / 回溯后用 `Stage::onAfterRestore(const StepResult&)` 校准舞台：沿入口节点与 `history` 顺序重演 `content` 重建持续快照，再叠加当前节点的一次性字段；不推进 Session。恢复路径全程**静默**——SE cue 先 `configure` 再 `markAllTriggeredSilently()`，BGM 只重建快照字段、不重发播放请求，避免回到旧节点时历史延迟音效一次性补响。恢复后分页与选项索引归零，新的 `advanceTime` / `revealChars` / 输入照常触发新 cue；`StepResult::Kind::Error` 时返回 `false` 并写入 `error()`。
+
+### 12.4 未实现项及归属
+
+| 项 | M3 现状 | 归属 |
+| --- | --- | --- |
+| 逐字打字机渲染 | `Stage::revealChars(n)` 只是 `at_char` cue 的驱动入口，正文仍按整段折行整屏绘制 | M5 平台后端及后续表现层增强（M3 明确非目标） |
+| 角色立绘绘制 | `characters` 只作为快照持续字段累积，不绘制、不做 motion | M5 平台后端渲染 |
+| video | `video` 是一次性快照字段，只可被单测验证，不渲染 | M5 平台后端渲染 |
+| 淡入 / 背景 transition | 快照只保存静态 `assetId`，`transition` 保留在 `content()` | M5 平台后端渲染 |
+| 真实音频 | BGM / SE 回调只打日志，不接实际播放器 | M5 平台后端（真实出声按路线图锁定在 M5 验收） |
+
+### 12.5 当前测试规模
+
+§11 末尾"预期 140 个用例"是 M2 阶段的历史描述，保留原文不改。M3 加入快照、BGM 回调与静默恢复断言后，host 测试现共 **150 个用例、0 失败**；Switch 默认包与样例包均构建通过，样例包的 `bg_sample` 背景已打入 RomFS，构建产物中的加载路径可走通。

@@ -11,6 +11,7 @@
 #include "presentation/cue.h"
 
 #include <cstddef>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,8 @@ namespace presentation {
 enum class StageInput { Advance, SkipToEnd, ChoiceUp, ChoiceDown, Dismiss };
 
 typedef int (*MeasureTextFn)(const std::string &text, void *context); // 返回像素宽度
+typedef void (*PlayBgmFn)(const std::string &asset_id, bool play, int fade_ms, bool loop,
+                          void *context);
 
 struct StageLayout {
     int text_width;         // 默认 1140
@@ -28,6 +31,25 @@ struct StageLayout {
     StageLayout() : text_width(1140), body_lines(14), choice_body_lines(5) {}
     StageLayout(int width, int body, int choice)
         : text_width(width), body_lines(body), choice_body_lines(choice) {}
+};
+
+// 跨节点累积的演出快照：持续字段声明即更新、未声明即保持；
+// 一次性字段每个节点先清空再按本节点 content 填充。
+struct StagePresentation {
+    std::string background_asset_id;   // 空 = 无背景
+    std::string cg_asset_id;           // 空 = 无 CG
+    std::vector<CharacterSpec> characters;
+    bool bgm_active;                   // 默认 false
+    std::string bgm_asset_id;
+    int bgm_fade_ms;                   // 默认 0
+    bool bgm_loop;                     // 默认 true
+    TitleCardSpec title_card;          // 当前节点一次性
+    VideoSpec video;                   // 当前节点一次性
+    VoiceSpec voice;                   // 当前节点一次性
+    std::vector<ScreenEffectSpec> screen_effects; // 当前节点一次性
+    std::string node_id;
+    StagePresentation()
+        : bgm_active(false), bgm_fade_ms(0), bgm_loop(true) {}
 };
 
 namespace detail {
@@ -69,15 +91,19 @@ inline std::size_t Utf8CharBytes(unsigned char lead) {
 class Stage {
 public:
     Stage(const StageLayout &layout, MeasureTextFn measure, void *measure_context,
-          PlaySeFn play, void *play_context)
+          PlaySeFn play, void *play_context,
+          PlayBgmFn play_bgm = nullptr, void *bgm_context = nullptr)
         : mLayout(layout),
           mMeasure(measure),
           mMeasureContext(measure_context),
           mPlay(play),
           mPlayContext(play_context),
+          mPlayBgm(play_bgm),
+          mBgmContext(bgm_context),
           mSession(),
           mStep(),
           mContent(),
+          mPresentation(),
           mCues(),
           mDisplay(),
           mPage(0),
@@ -97,6 +123,7 @@ public:
 
         mCues = TypewriterCueDispatcher();
         mContent = ContentView();
+        mPresentation = StagePresentation();
         mDisplay.clear();
         mPage = 0;
         mPageSize = mLayout.body_lines;
@@ -109,6 +136,41 @@ public:
 
     void advanceTime(int delta_ms) {
         mCues.advanceTime(delta_ms);
+    }
+
+    // 打字机显示到第 n 个字符时触发尚未触发的 at_char cue
+    void revealChars(std::size_t n) {
+        mCues.onCharRevealed(n);
+    }
+
+    // 回溯后接管核心结果：静默重建表现层，不推进核心、不重发音效或 BGM
+    bool onAfterRestore(const StepResult &step) {
+        if (step.kind == StepResult::Kind::Error) {
+            mError = std::string("核心返回错误: ") + detail::StatusName(step.status) +
+                     " node=" + step.node_id;
+            return false;
+        }
+        mStep = step;
+        mContent = parseContent(step.content_raw);
+        mPresentation = replaySnapshot(*mSession.graph, step.final_state.history);
+        // 重演已装配持续字段；再用本节点 content 覆盖一次性事件与 node_id
+        accumulateSnapshot(mContent);
+        mCues.configure(mContent.audio.se_list, mPlay, mPlayContext);
+        mCues.markAllTriggeredSilently();
+        mPage = 0;
+        mChoiceIndex = 0;
+        mPageSize = (mStep.kind == StepResult::Kind::NeedChoice)
+                        ? mLayout.choice_body_lines
+                        : mLayout.body_lines;
+        buildDisplay();
+        mFinished = false;
+        mError.clear();
+        return true;
+    }
+
+    // 供回溯 API 就地改写会话；Stage 不复制 Session
+    Session &session() {
+        return mSession;
     }
 
     // 处理一次输入：通常返回 false 表示输入被忽略且状态不变。
@@ -231,7 +293,87 @@ public:
         return mContent;
     }
 
+    const StagePresentation &presentation() const {
+        return mPresentation;
+    }
+
 private:
+    // 把本节点 content 汇入快照：持续字段声明即更新、未声明即保持；
+    // 一次性字段每节点先清空再按本节点声明填充。
+    void accumulateSnapshot(const ContentView &content) {
+        if (content.scene.background.present) {
+            mPresentation.background_asset_id = content.scene.background.asset_id;
+        }
+        if (content.scene.cg_present) {
+            mPresentation.cg_asset_id = content.scene.cg_asset_id;
+        }
+        for (size_t i = 0; i < content.scene.characters.size(); ++i) {
+            const CharacterSpec &in = content.scene.characters[i];
+            CharacterSpec *target = nullptr;
+            for (size_t j = 0; j < mPresentation.characters.size(); ++j) {
+                if (mPresentation.characters[j].slot == in.slot) {
+                    target = &mPresentation.characters[j];
+                    break;
+                }
+            }
+            if (target == nullptr) {
+                mPresentation.characters.push_back(in);
+            } else {
+                *target = in;
+            }
+        }
+        if (content.audio.bgm.present) {
+            const BgmSpec &bgm = content.audio.bgm;
+            if (bgm.policy == "play") {
+                mPresentation.bgm_active = true;
+                mPresentation.bgm_asset_id = bgm.asset_id;
+                mPresentation.bgm_fade_ms = bgm.fade_ms;
+                mPresentation.bgm_loop = bgm.loop;
+            } else if (bgm.policy == "stop") {
+                mPresentation.bgm_active = false;
+            }
+            // continue / 未知 policy 保持现状
+        }
+
+        mPresentation.title_card = TitleCardSpec();
+        mPresentation.video = VideoSpec();
+        mPresentation.voice = VoiceSpec();
+        mPresentation.screen_effects.clear();
+        if (content.media.title_card.present) {
+            mPresentation.title_card = content.media.title_card;
+        }
+        if (content.media.video.present) {
+            mPresentation.video = content.media.video;
+        }
+        if (content.audio.voice.present) {
+            mPresentation.voice = content.audio.voice;
+        }
+        if (!content.scene.screen_effects.empty()) {
+            mPresentation.screen_effects = content.scene.screen_effects;
+        }
+
+        mPresentation.node_id = mStep.node_id;
+    }
+
+    // 沿入口节点与历史目标节点重演 content，重建累积快照；
+    // 纯数据操作：不调播放回调、不应用 effect、不推进 Session。
+    StagePresentation replaySnapshot(const Graph &graph,
+                                     const std::vector<HistoryEntry> &history) {
+        mPresentation = StagePresentation();
+        std::map<std::string, Node>::const_iterator it =
+            graph.nodes.find(graph.entry_node_id);
+        if (it != graph.nodes.end()) {
+            accumulateSnapshot(parseContent(it->second.content_raw));
+        }
+        for (size_t i = 0; i < history.size(); ++i) {
+            it = graph.nodes.find(history[i].to_node_id);
+            if (it != graph.nodes.end()) {
+                accumulateSnapshot(parseContent(it->second.content_raw));
+            }
+        }
+        return mPresentation;
+    }
+
     // 接管一次核心返回；Error 时记录错误串，但保留 StepResult 供视图检查
     bool applyStep(StepResult step) {
         mStep = step;
@@ -242,6 +384,14 @@ private:
         }
         // 核心不解析 content；这里才取出演出指令并装载本节点的音效 cue
         mContent = parseContent(mStep.content_raw);
+        accumulateSnapshot(mContent);
+        // BGM 播放请求只在正常推进时发出；continue / 未知 / 未声明一律不重发
+        const BgmSpec &bgm = mContent.audio.bgm;
+        if (mContent.audio.bgm.present && mPlayBgm != nullptr &&
+            (bgm.policy == "play" || bgm.policy == "stop")) {
+            mPlayBgm(bgm.asset_id, bgm.policy == "play", bgm.fade_ms, bgm.loop,
+                     mBgmContext);
+        }
         mCues.configure(mContent.audio.se_list, mPlay, mPlayContext);
         mCues.onEnter();
         mPage = 0;
@@ -305,9 +455,12 @@ private:
     void *mMeasureContext;
     PlaySeFn mPlay;
     void *mPlayContext;
+    PlayBgmFn mPlayBgm;
+    void *mBgmContext;
     Session mSession;
     StepResult mStep;
     ContentView mContent;
+    StagePresentation mPresentation;
     TypewriterCueDispatcher mCues;
     std::vector<std::string> mDisplay;
     size_t mPage;
