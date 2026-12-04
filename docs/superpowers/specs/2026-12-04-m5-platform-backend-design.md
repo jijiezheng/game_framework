@@ -266,7 +266,7 @@ docs/galgame-authoring-guide.md ← §14 记录 M5 边界与 Switch 实机验证
 
 ## 6. 验证计划
 
-- host：`cmake --build tests/build -j 4 && ./tests/build/core_tests.exe`，期望 ≥ 183/183。
+- host：`cmake --build tests/build -j 4 && ./tests/build/core_tests.exe`，期望 189/189（现有 178 + ReadingPace 5 + BGM 去重 4 + VnView 契约 2）。
 - Switch 三次构建：`make clean && make`、`make clean && make ROMFS=examples/sample_gamepack`、
   `make clean && make`，均 EXIT=0；`romfs/` 仅 `.gitkeep`。
 - 静态边界检查：`grep -R "switch.h\|SDL2/" source/core source/presentation source/shell`
