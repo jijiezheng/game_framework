@@ -1,0 +1,1 @@
+{"format_version":1,"title":"sample","entry":"script/story.graph.json","font":"font/sample.otf","bg_dir":"gfx/bg/","audio_dir":"audio/","assets":{"bg_sample":"gfx/bg/sample_bg.png","bgm_sample":"audio/bgm_sample.wav","se_click":"audio/se_click.wav"},"framework_min":"3.1.0"}
