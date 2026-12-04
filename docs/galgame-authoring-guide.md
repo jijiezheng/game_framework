@@ -724,3 +724,31 @@ make clean && make ROMFS=examples/sample_gamepack
 ```
 
 `ROMFS` 是命令行覆盖，只影响本次构建；`romfs/` 始终只有 `.gitkeep`，打包后 `git status --short romfs` 应保持为空。样例包内容变化后必须 `make clean && make`，增量 make 会打包旧数据。恢复默认产物用 `make clean && make`。
+
+## 11. 表现层边界（M2）
+
+M2 把表现层拆成一条可单测的边界：`source/presentation/stage.h` 的 `presentation::Stage` 平台无关，`source/vnview.h` / `source/vnview.cpp` 退化为薄适配器。
+
+### 11.1 职责划分
+
+- **Stage（平台无关）**：持有核心推进结果与视图状态——分页、折行、选项索引与选择、cue 调度、终态与错误判定。它只解释 `content`：按 `dialogue.text` 折行、按 `audio.seList` 装载 cue。文本测宽与音效播放通过 `MeasureTextFn` / `PlaySeFn` 回调注入，因此不依赖字体或音频后端，可在 host 单测里用固定字宽驱动。
+- **VnView（平台相关）**：构造 Stage 时注入 `TTF_SizeUTF8` 测宽回调与 `playSe` 日志回调；`update` 只把 Switch 按键映射为 `StageInput`（终态 A → `Dismiss`，非终态 B → `SkipToEnd`，选项上下 → `ChoiceUp` / `ChoiceDown`，A → `Advance`）；`render` 只读取 Stage 的 const 视图作 SDL 绘制。布局数值 `kTextW=1140` / `kBodyLines=14` / `kChoiceBodyLines=5` 由 VnView 作为 `StageLayout` 传入。
+- **Graph 所有权**：`main` 经 `LoadGraphFromPack` 加载图，再传给 `VnView::load(const Graph&)`；`Graph` 是 `main` 的局部对象，生命周期必须覆盖 `VnView` / Stage（Stage 只持有裸指针）。VnView 不再读取剧本文件、不再重复 `LoadGraph`。
+
+### 11.2 边界约束
+
+- `source/presentation/` 零平台头：不得 include SDL / libnx / `switch.h` / `assets.h`。可用 `grep -rn '#include.*SDL\|#include.*switch.h\|#include.*libnx\|#include.*assets.h' source/presentation/ || echo CLEAN` 验证，预期输出 `CLEAN`。
+- SE 仍只由日志回调打印，不发声；`content.scene` / `content.audio` 的真正渲染与播放属于 M3，与真实剧本资源一起到位。
+
+### 11.3 Stage 单测跑法
+
+`tests/test_stage.cpp` 由 `tests/test_main.cpp` 直接 `#include`，不新增 CMake target。host 验证需显式导出 MSVC 环境变量（vcvars 不继承）：
+
+```bash
+export MSYS_NO_PATHCONV=1
+export INCLUDE='H:/Program Files (x86)/VStudio/2022/VC/Tools/MSVC/14.44.35207/include;C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/ucrt;C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/shared;C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/um'
+export LIB='H:/Program Files (x86)/VStudio/2022/VC/Tools/MSVC/14.44.35207/lib/x64;C:/Program Files (x86)/Windows Kits/10/Lib/10.0.26100.0/ucrt/x64;C:/Program Files (x86)/Windows Kits/10/Lib/10.0.26100.0/um/x64'
+cmake --build "F:/ai/game_dev/tests/build" -j 4 && "F:/ai/game_dev/tests/build/core_tests.exe"
+```
+
+预期 140 个用例、0 失败。其中 `stage_*` 系列覆盖折行/分页、选项锁定、终态 `Dismiss`、错误态与 cue 触发；样例包用例还验证 `LoadGraphFromPack` 与 Stage 的接线。
