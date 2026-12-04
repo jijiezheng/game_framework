@@ -4,6 +4,8 @@
 #include "test_presentation.cpp"
 // Stage 单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_stage.cpp"
+// 打字机纯逻辑单测同样并入本翻译单元；必须在 test_stage.cpp 之后以复用其 helper
+#include "test_typewriter.cpp"
 // 样例包单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_sample_pack.cpp"
 // 平台层文件 SaveBackend 单测同样并入本翻译单元
