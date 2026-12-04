@@ -1,8 +1,8 @@
 # 样例游戏包（sample_gamepack）
 
-此包**仅用于验证 Galgame 框架的加载契约**（manifest 解析、资源解析与读取），不是游戏内容，也不含可玩的剧本。它是仓库内自包含的极简 fixture：`LoadGamePack` 只需读取 `manifest.json`，`LoadGraphFromPack` 才会读取 `entry` 指向的脚本。
+此包**仅用于验证 Galgame 框架的加载与状态机契约**（manifest/资源/图加载与完整状态机契约），不是游戏内容，也不含真实剧本。它是仓库内自包含的极简 fixture：`LoadGamePack` 读取 `manifest.json`，`LoadGraphFromPack` 读取 `entry` 指向的剧本图，`ResolveAsset` 按 `assets` 映射定位资源；host 冒烟走完整流程（图校验、choice/guard/visibility_guard/effects、content 透传、结局）。
 
-`manifest.json` 固定值：`title=sample`、`format_version=1`、`entry=script/story.graph.json`、`font=font/sample.otf`；`assets` 包含 `bg_sample`、`bgm_sample`、`se_click`。其中 `script/story.graph.json` 由后续任务创建，本包暂不提供，不影响仅加载 manifest 的用例。
+`manifest.json` 固定值：`title=sample`、`format_version=1`、`entry=script/story.graph.json`、`font=font/sample.otf`；`assets` 包含 `bg_sample`、`bgm_sample`、`se_click`。`script/story.graph.json` 是随包提供的极小 v3.1 剧本图（5 节点 / 6 边），供 `LoadGraphFromPack` 与完整状态机冒烟测试使用。
 
 ## 目录
 
@@ -10,6 +10,7 @@
 examples/sample_gamepack/
 ├── manifest.json
 ├── README.md
+├── script/story.graph.json  # 极小 v3.1 剧本图（5 节点 / 6 边），host 冒烟走完整流程
 ├── font/sample.otf          # Noto Sans SC 子集（ASCII U+0020-007E）
 ├── font/OFL.txt             # SIL OFL 1.1 全文 + 版权声明
 ├── gfx/bg/sample_bg.png     # 64x36 纯色占位背景
