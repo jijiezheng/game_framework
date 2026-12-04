@@ -30,7 +30,6 @@ constexpr int kFontSize = 30;
 const char *const kContainerRoot = "romfs:/";
 const char *const kPackIndexRel = "packs/index.json";
 // 单文件 JSON 存储：设置无前缀，游戏数据按 packs/<pack_id>/ 前缀隔离
-const char *const kProbeFilePath = "sdmc:/game_dev_write_probe.tmp";
 
 // 启动失败时把原因画在屏幕上；无字体时由适配层只画纯色并写日志
 void runFatal(platform::PlatformBackend &backend, void *renderer, void *font,
@@ -83,13 +82,13 @@ private:
 };
 
 // FileSaveBackend 构造不做 IO；用临时文件探测可写性，避免留下空存档被当成损坏
-bool storageWritable() {
-    FILE *file = std::fopen(kProbeFilePath, "wb");
+bool storageWritable(const std::string &probe_path) {
+    FILE *file = std::fopen(probe_path.c_str(), "wb");
     if (file == nullptr) {
         return false;
     }
     std::fclose(file);
-    std::remove(kProbeFilePath);
+    std::remove(probe_path.c_str());
     return true;
 }
 
@@ -276,7 +275,7 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
     bool ready = false;
     std::string err;
     if (!LoadGraphFromPack(pack, provider, graph, err)) {
-        fatal_message = err;
+        fatal_message = err.empty() ? "剧本图加载失败" : err;
     } else if (slot < 0) {
         ready = view.load(graph);
         err = view.lastError();
@@ -450,7 +449,7 @@ int main(int argc, char **argv) {
         backend.log("G3 NO_FONT: shell draws solid color; game entry blocked");
     }
 
-    const bool storage_ok = storageWritable();
+    const bool storage_ok = storageWritable(save_path + ".write_probe.tmp");
     std::string warning;
     if (!storage_ok) {
         warning = "存档目录不可写，本次以临时存档运行";

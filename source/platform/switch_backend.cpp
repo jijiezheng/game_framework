@@ -44,8 +44,8 @@ public:
 
     virtual void playBgm(const std::string &path, bool play,
                          int fade_ms, bool loop) {
-        if (!ShouldPlayBgm(path, active_, play)) {
-            return;  // 同名 BGM 重复请求：不打断当前淡入/播放
+        if (!ShouldPlayBgm(path, active_, play, Mix_PlayingMusic() != 0)) {
+            return;  // 同名 BGM 重复请求且仍在播放：不打断当前淡入/播放
         }
         if (!play || path.empty()) {
             // 空路径视为显式停止/清场，永远执行
