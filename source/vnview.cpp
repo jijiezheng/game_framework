@@ -10,6 +10,7 @@
 #include "assets.h"
 #include "textutil.h"
 
+#include <algorithm>
 #include <cstdio>
 
 namespace {
@@ -59,14 +60,26 @@ void playBgm(const std::string &asset_id, bool play, int fade_ms, bool loop, voi
 
 } // namespace
 
-VnView::VnView(SDL_Renderer *ren, TTF_Font *font,
-               ResolveAssetPathFn resolve_asset, void *resolve_context)
-    : mRen(ren),
-      mFont(font),
+VnView::VnView(void *ren, void *font,
+               ResolveAssetPathFn resolve_asset, void *resolve_context,
+               presentation::PlaySeFn play_se, void *se_context,
+               presentation::PlayBgmFn play_bgm, void *bgm_context,
+               const presentation::ReadingSettings &reading_settings)
+    : mRen(static_cast<SDL_Renderer *>(ren)),
+      mFont(static_cast<TTF_Font *>(font)),
+      mPace(reading_settings),
       mStage(presentation::StageLayout(kTextW, kBodyLines, kChoiceBodyLines),
-             measureText, font, playSe, nullptr, playBgm, nullptr),
+             measureText, static_cast<TTF_Font *>(font),
+             play_se, se_context, play_bgm, bgm_context),
       mResolveAsset(resolve_asset),
       mResolveContext(resolve_context) {
+}
+
+VnView::VnView(SDL_Renderer *ren, TTF_Font *font,
+               ResolveAssetPathFn resolve_asset, void *resolve_context)
+    : VnView(ren, font, resolve_asset, resolve_context,
+             playSe, nullptr, playBgm, nullptr,
+             presentation::ReadingSettings()) {
 }
 
 VnView::~VnView() {
@@ -89,44 +102,54 @@ bool VnView::load(const Graph &graph) {
     return ok;
 }
 
-void VnView::update(const PadState *pad, float dt) {
+void VnView::update(platform::InputMask down, float dt) {
     if (mStage.finished()) {
         return;
     }
-    mStage.advanceTime(static_cast<int>(dt * 1000.0f));
-    const u64 down = padGetButtonsDown(pad);
+    mPace.observeInput(down != platform::kInputNone);
+    // dt 为秒；负数按 0 处理，避免把时间倒流喂给 cue 调度
+    const int ms = std::max(0, static_cast<int>(dt * 1000.0f));
+    mStage.advanceTime(mPace.scaledDeltaMs(ms));
 
-    // 终态只接受 A → Dismiss
+    const bool confirm = (down & platform::kInputConfirm) != 0;
+    const bool cancel = (down & platform::kInputCancel) != 0;
+    const bool up = (down & platform::kInputUp) != 0;
+    const bool move_down = (down & platform::kInputDown) != 0;
+
+    // 终态只接受确认 → Dismiss
     if (mStage.kind() == StepResult::Kind::Error ||
         mStage.kind() == StepResult::Kind::Ended) {
-        if (down & HidNpadButton_A) {
+        if (confirm) {
             mStage.handle(presentation::StageInput::Dismiss);
         }
         return;
     }
 
-    // B 直接跳到本节点末页：节点动辄上千行，一页页翻不现实
-    if (down & HidNpadButton_B) {
+    // 取消直接跳到本节点末页：节点动辄上千行，一页页翻不现实
+    if (cancel) {
         mStage.handle(presentation::StageInput::SkipToEnd);
         return;
     }
 
     if (mStage.kind() == StepResult::Kind::NeedChoice) {
-        if (down & HidNpadButton_Up) {
+        if (up) {
             mStage.handle(presentation::StageInput::ChoiceUp);
         }
-        if (down & HidNpadButton_Down) {
+        if (move_down) {
             mStage.handle(presentation::StageInput::ChoiceDown);
         }
-        if (down & HidNpadButton_A) {
+        if (confirm) {
             mStage.handle(presentation::StageInput::Advance);
         }
         return;
     }
 
-    // NeedAdvance：翻页，末页再按 A 才真正推进核心
-    if (down & HidNpadButton_A) {
-        mStage.handle(presentation::StageInput::Advance);
+    // NeedAdvance：确认翻页；自动翻页只用原始 ms 计时，且仅本分支生效
+    if (mStage.kind() == StepResult::Kind::NeedAdvance) {
+        const bool auto_advance = mPace.shouldAutoAdvance(ms);
+        if (confirm || auto_advance) {
+            mStage.handle(presentation::StageInput::Advance);
+        }
     }
 }
 

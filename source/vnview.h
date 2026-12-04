@@ -4,18 +4,21 @@
 // 反过来核心绝不依赖这里。核心只输出 content_raw（不透明字符串）与选项列表，
 // 所以"怎么把 content 画出来"完全由这里决定，加字段不需要动核心。
 //
-// M2 起本类只保留平台相关部分：按键映射、平台回调注入与 SDL 绘制；
+// M2 起本类只保留平台相关部分：SDL 绘制、语义输入消费与平台回调注入；
 // 剧情推进 / 分页 / 选项 / cue 状态全部由平台无关的 presentation::Stage 承载。
+// M5 起本文件不再依赖 libnx 平台头：按键映射由平台后端完成，这里只见
+// platform::InputMask；renderer / font 也以 void* 不透明句柄注入。
 #pragma once
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
-#include <switch.h>
 
 #include <map>
 #include <set>
 #include <string>
 
 #include "core/graph.h"
+#include "platform/platform_backend.h"
+#include "presentation/reading_pace.h"
 #include "presentation/stage.h"
 
 // 把 assetId 解析成可直接喂给 loadTexture 的完整路径；未找到时返回空串
@@ -23,6 +26,13 @@ typedef std::string (*ResolveAssetPathFn)(const std::string &asset_id, void *con
 
 class VnView {
 public:
+    // 平台后端注入：renderer / font 为不透明句柄，音频播放由回调承担
+    VnView(void *ren, void *font,
+           ResolveAssetPathFn resolve_asset, void *resolve_context,
+           presentation::PlaySeFn play_se, void *se_context,
+           presentation::PlayBgmFn play_bgm, void *bgm_context,
+           const presentation::ReadingSettings &reading_settings);
+    // 旧的 4 参构造保留：日志音频回调 + 默认阅读设置，供既有宿主调用方使用
     VnView(SDL_Renderer *ren, TTF_Font *font,
            ResolveAssetPathFn resolve_asset, void *resolve_context);
     ~VnView();
@@ -31,8 +41,8 @@ public:
     // Graph 必须活得比 VnView 久（Stage 持有指向它的裸指针）
     bool load(const Graph &graph);
 
-    // 处理输入与推进状态
-    void update(const PadState *pad, float dt);
+    // 处理语义输入与推进状态；dt 单位为秒
+    void update(platform::InputMask down, float dt);
 
     // 绘制当前帧
     void render();
@@ -49,6 +59,8 @@ public:
 private:
     SDL_Renderer *mRen;
     TTF_Font *mFont;
+    // 进入游戏时由注入设置构造，游戏过程中不重新配置
+    presentation::ReadingPace mPace;
     presentation::Stage mStage;
     ResolveAssetPathFn mResolveAsset;
     void *mResolveContext;

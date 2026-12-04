@@ -1,73 +1,6 @@
-// assets.cpp —— 资源子系统实现（含启动日志）
+// assets.cpp —— 纯 SDL 资源工具实现；平台初始化 / 日志全部收归平台后端
 #include "assets.h"
-#include <switch.h>
 #include <cstdio>
-
-namespace {
-bool gInited = false;
-bool gAudioOk = false;
-FILE *gLog = nullptr;
-}
-
-void logStep(const char *msg) {
-    if (gLog == nullptr) {
-        gLog = fopen("sdmc:/game_dev.log", "w");
-    }
-    if (gLog != nullptr) {
-        fprintf(gLog, "%s\n", msg);
-        fflush(gLog);  // 立即落盘，崩溃前的日志才不会丢
-    }
-}
-
-bool assetsInit() {
-    logStep("A1 romfsInit");
-    if (R_FAILED(romfsInit())) {
-        logStep("A1 ROMFS_FAIL");
-        return false;
-    }
-
-    logStep("A2 TTF_Init");
-    if (TTF_Init() != 0) {
-        logStep("A2 TTF_FAIL");
-        romfsExit();
-        return false;
-    }
-
-    // 音频初始化失败不致命，降级为静音继续运行
-    logStep("A3 SDL audio subsystem");
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
-        logStep("A3 AUDIO_SUBSYS_FAIL");
-    } else {
-        logStep("A4 Mix_OpenAudio");
-        if (Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) != 0) {
-            logStep("A4 MIX_OPEN_FAIL");
-        } else {
-            Mix_AllocateChannels(8);
-            gAudioOk = true;
-            logStep("A5 AUDIO_OK");
-        }
-    }
-
-    gInited = true;
-    return true;
-}
-
-void assetsShutdown() {
-    if (!gInited) {
-        return;
-    }
-    if (gAudioOk) {
-        Mix_CloseAudio();
-    }
-    TTF_Quit();
-    romfsExit();
-    gInited = false;
-    logStep("Z9 shutdown");
-    if (gLog != nullptr) {
-        fclose(gLog);
-        gLog = nullptr;
-    }
-}
 
 SDL_Texture *loadTexture(SDL_Renderer *ren, const char *path) {
     SDL_Texture *tex = IMG_LoadTexture(ren, path);
@@ -86,9 +19,6 @@ TTF_Font *loadFont(const char *path, int ptSize) {
 }
 
 Mix_Chunk *loadSound(const char *path) {
-    if (!gAudioOk) {
-        return nullptr;
-    }
     Mix_Chunk *chunk = Mix_LoadWAV(path);
     if (chunk == nullptr) {
         printf("加载音效失败 %s: %s\n", path, Mix_GetError());
@@ -97,7 +27,7 @@ Mix_Chunk *loadSound(const char *path) {
 }
 
 void playSound(Mix_Chunk *snd) {
-    if (snd != nullptr && gAudioOk) {
+    if (snd != nullptr) {
         Mix_PlayChannel(-1, snd, 0);
     }
 }

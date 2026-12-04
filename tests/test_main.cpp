@@ -10,6 +10,12 @@
 #include "test_file_save_backend.cpp"
 // 平台无关 Shell 状态机单测同样并入本翻译单元
 #include "test_shell.cpp"
+// 平台无关阅读节奏单测同样并入本翻译单元
+#include "test_reading_pace.cpp"
+// Switch 后端可 host 测试的纯逻辑单测同样并入本翻译单元
+#include "test_switch_backend_contract.cpp"
+// VnView 平台无关注入契约的单测同样并入本翻译单元
+#include "test_vnview_contract.cpp"
 #include <algorithm>
 #include <string>
 
