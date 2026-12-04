@@ -43,6 +43,9 @@ public:
     // 最近一次错误描述，供 main 打印
     const std::string &lastError() const { return mStage.error(); }
 
+    // 供 main 在回溯后驱动 Stage 静默接管会话（attach + onAfterRestore）
+    presentation::Stage &stage() { return mStage; }
+
 private:
     SDL_Renderer *mRen;
     TTF_Font *mFont;
