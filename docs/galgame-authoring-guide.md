@@ -856,12 +856,12 @@ M5 把平台能力收进 `platform::PlatformBackend` / `platform::AudioSink`（`
 
 - **真实音频**：`SwitchBackend` 经 SDL_mixer 播放 BGM / SE（44100 Hz / 立体声 / 8 声道），BGM 按路径去重。进入游戏时按 Stage 快照同步一次 BGM，离开游戏（Plus 返回标题、结局、加载失败等所有退出路径）再同步一次停止；音频初始化失败时降级为静音，不中断游戏。
 - **设置消费**：`settings` 的 `bgm_volume` / `se_volume` 在进入游戏时经 `setVolumes` 下发；`text_speed` / `auto_advance` 每次进入游戏时注入 VnView。
-- **节奏语义**：`text_speed` 是 `ReadingPace` 的节奏倍率（0..3 → 0.5 / 1 / 1.5 / 2 倍），影响 cue 计时与翻页节奏，**不是逐字打字机**。`auto_advance` 仅在 `NeedAdvance` 挂起态按原始毫秒计时自动推进；`NeedChoice`、终态与错误态不自动推进，一次按键输入会清零计时。
+- **节奏语义**：`text_speed` 是 `ReadingPace` 的节奏倍率（0..3 → 0.5 / 1 / 1.5 / 2 倍），影响 cue 计时、翻页节奏与 M6 逐字速度。`auto_advance` 仅在 `NeedAdvance` 挂起态按原始毫秒计时自动推进；`NeedChoice`、终态与错误态不自动推进，一次按键输入会清零计时。
 - **桌面 / Web 后端**：尚未实现；接口已平台解耦，后续按同一 `PlatformBackend` 契约接入。
 
 ### 14.2 仍未交付
 
-逐字打字机、角色立绘（含 motion）、video 播放、淡入 / 背景 transition 都属后续表现层工作（M6 或后续），M5 未交付这些渲染效果；桌面 / Web 后端同样归 M6 或后续。
+M6 已交付逐字打字机、角色立绘（静态帧）、CG 与语音播放（见 §12.4）；**仍未交付**的是立绘 motion 动画、video 播放、淡入 / 背景 transition，以及桌面 / Web 后端，均归 M7。
 
 ### 14.3 Switch 实机验证步骤
 
