@@ -1,17 +1,18 @@
 # Switch 真机验证操作清单
 
 > 用途：按本清单在 Switch 真机上逐项验收 M5 / M6 / M7a 的音频、存档恢复与背景过渡。
-> host 单测已覆盖这些链路的**逻辑正确性**（217/217 通过），但**听感与手柄实操只能在真机确认**。
+> host 单测已覆盖这些链路的**逻辑正确性**（218/218 通过），但**听感与手柄实操只能在真机确认**。
 > 完成一项勾一项 `[x]`；任一项失败，记录现象（第 6 节）再反馈。
 
 ---
 
 ## ✅ 已备好的验证包 —— 直接用这个，不用自己构建
 
-**`F:/ai/game_dev/game_dev-verify.nro`**（约 10.4 MB，已在 devkitPro 构建通过）
+**`F:/ai/game_dev/game_dev-verify.nro`**（约 21.5 MB，已在 devkitPro 构建通过）
 这是专门为本清单制作的验证包，已包含：
 
-- 样例包的 BGM / SE / 背景 / 字体 / 极小剧本；
+- 样例包的 BGM / SE / 背景 / 极小剧本；
+- **可显示中文的菜单字体** `sample_zh.ttf`（修复前样例字体只有 95 个 ASCII 字形，真机菜单全空；现已换为覆盖全部菜单文案的 Noto Sans SC）；
 - **两段真实可听辨的语音**：`voice_a`（440Hz，1.2 秒，挂 `SMP_01`）与 `voice_b`（660Hz，1.2 秒，挂 `SMP_02`），均设 `interruptPrevious=true`，可直接测听感与打断；
 - 首节点 `crossfade / 400ms` 背景过渡。
 
@@ -28,6 +29,7 @@
 - 仓库自带的样例包 `examples/sample_gamepack` **没有真实语音 cue**：manifest 虽注册了 `voice_sample`（指向 0.05 秒的 `se_click.wav`），但样例剧本的 `audio` 只有 BGM 与 SE，没有 `voice` 字段，直接构建**听不到语音**。
 - 真实包 `F:/ai/game_dev-gamepack` 同样无语音：`manifest.assets` 为空 `{}`，剧本无 `voice`，也没有 `audio/` 目录。
 - 所以本清单改用上面准备好的 `game_dev-verify.nro`——它临时加入了可听辨的语音并已编进包，源码侧已还原。
+- 另有一个已修复的问题：样例包原字体 `sample.otf` 只有 ASCII 字形，菜单中文画不出来（程序能启动但菜单全空）。verify 包已改用 `sample_zh.ttf`，并加了 `tests/test_font_coverage.cpp` 防止回归。若你手上的旧 verify 包仍显示空白菜单，请重新拷取当前文件。
 
 ---
 
@@ -111,9 +113,10 @@ verify 包是临时改动 + 构建 + 留档 + 还原的结果。若需重建：
 
 ## 附：host 已验证范围（无需真机重复）
 
-以下逻辑正确性是 host 217/217 单测保证的，真机只需确认"实际听感/手感"：
+以下逻辑正确性是 host 218/218 单测保证的，真机只需确认"实际听感/手感"：
 
 - 存档往返与恢复顺序：`CommitSlotSave → attach → LoadSlotSave → StepUntilSuspendOrEnd → onAfterRestore`；
 - 读档恢复静默：SE / 语音 / BGM 回调全程不重播；
 - 语音回调注入、`interrupt_previous` 传递、assetId → 包内路径解析、音量映射（0..100 → 0..128）；
-- 背景淡入 / crossfade 的 alpha 计算、时长钳制、读档抑制状态重置。
+- 背景淡入 / crossfade 的 alpha 计算、时长钳制、读档抑制状态重置；
+- 样例字体覆盖全部中文菜单文案（`tests/test_font_coverage.cpp`，修复前会失败）。
