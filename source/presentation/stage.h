@@ -165,7 +165,7 @@ public:
                 }
                 const ChoiceView &view = mStep.choices[mChoiceIndex];
                 if (!view.selectable) {
-                    return false;
+                    return true;
                 }
                 mCues.onInstantReveal(false);
                 return applyStep(SubmitPlayerChoice(mSession, view.edge_id));
