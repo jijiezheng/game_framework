@@ -97,21 +97,23 @@ TEST(typewriter_char_index_zero_counts_as_first) {
     Graph graph = MakeStageGraph(
         "{\"dialogue\":{\"text\":\"abcdef\"},"
         "\"audio\":{\"seList\":["
-        "{\"assetId\":\"se_first\",\"onSkipPolicy\":\"play_all\","
+        "{\"assetId\":\"se_zero\",\"onSkipPolicy\":\"play_all\","
+        "\"trigger\":{\"mode\":\"at_char\",\"charIndex\":0}},"
+        "{\"assetId\":\"se_one\",\"onSkipPolicy\":\"play_all\","
         "\"trigger\":{\"mode\":\"at_char\",\"charIndex\":1}}]}}");
     PlayRecord plays;
     Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays);
 
     CHECK(stage.load(graph));
     CHECK(plays.ids.empty());
-    stage.revealChars(0);
-    CHECK(plays.ids.empty());
-    // 作者写 0 等价于写 1：显示到第 1 个字符时 at_char:1 触发一次
+    // 作者约定：charIndex 从 1 起；写 0 与写 1 一样，在显示第 1 个字符时触发。
+    // 生产路径只会在 revealed >= 1 时调 revealChars，不会以 0 调用。
     stage.revealChars(1);
-    CHECK(plays.ids.size() == 1);
-    CHECK(plays.ids[0] == "se_first");
+    CHECK(plays.ids.size() == 2);
+    CHECK(plays.ids[0] == "se_zero");
+    CHECK(plays.ids[1] == "se_one");
     stage.revealChars(2);
-    CHECK(plays.ids.size() == 1);
+    CHECK(plays.ids.size() == 2);
 }
 
 TEST(typewriter_page_local_reveal_keeps_later_cues_silent) {

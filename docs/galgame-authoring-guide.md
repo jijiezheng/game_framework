@@ -340,6 +340,7 @@ Switch 后端（`source/platform/switch_backend.cpp`）通过 SDL_mixer 播放�
 
 **契约、解析器与播放侧均已接通**：`source/presentation/content.h` 解析 `content.audio` 下的 `bgm` / `voice` / `seList`，`cue.h` 实现字中（at_char）、定时（after_ms）、立即（immediate）三种 SE 触发与快进补播策略，均有单测覆盖。
 
+- `charIndex` 从 1 起表示「显示第几个字符时触发」；写 0 等价于 1（`content.h` 将 <=0 解析为 0）。
 - **语音只支持 WAV**：`voice.assetId` 必须注册到 `manifest.assets`，框架不按目录猜路径。非 WAV 文件加载失败时静默跳过并写日志，不进入 Fatal；OGG 需先转 WAV。
 - **音量复用 SE**：语音走专用通道，音量取 `settings.se_volume`（与 SE 同一设置项），不另设语音音量；`interrupt_previous` 为真时先打断上一条语音。
 - **恢复静默**：只有正常推进时触发语音；读档 / 回溯的 `onAfterRestore()` 不重播历史语音。
@@ -802,7 +803,7 @@ M3 的 BGM / SE 播放回调都只打日志（假回调），不接 `Mix_PlayMus
 
 ### 12.5 当前测试规模
 
-§11 末尾"预期 140 个用例"是 M2 阶段的历史描述，保留原文不改。M3 加入快照、BGM 回调与静默恢复断言后，host 测试现共 **189 个用例、0 失败**；Switch 默认包与样例包均构建通过，样例包的 `bg_sample` 背景已打入 RomFS，构建产物中的加载路径可走通。
+§11 末尾"预期 140 个用例"是 M2 阶段的历史描述，保留原文不改。M3 加入快照、BGM 回调与静默恢复断言后，host 测试现共 **206 个用例、0 失败**；Switch 默认包与样例包均构建通过，样例包的 `bg_sample` 背景已打入 RomFS，构建产物中的加载路径可走通。
 
 ---
 
@@ -868,5 +869,6 @@ M6 已交付逐字打字机、角色立绘（静态帧）、CG 与语音播放�
 1. 在 devkitPro MSYS2 shell 中构建样例包产物：`"F:/devkitPro/usr/bin/bash.exe" -lc "cd /f/ai/game_dev && make ROMFS=examples/sample_gamepack"`（需要干净构建时先 `make clean`）。
 2. 把产出的 `.nro` 拷到 Switch SD 卡，在 hbmenu 中**按住 R** 点开该游戏（否则 HID 权限不完整）。
 3. 确认 BGM / SE 实际出声；按 `+` 返回标题后 BGM 停止；在标题页读档恢复游戏后 BGM 继续播放。日志见 `sdmc:/game_dev.log`。
+4. 游戏中按 `X` 保存 → 回标题读取该存档 → 确认续播；确认语音出声且 `interrupt_previous` 能打断上一条语音。
 
 > 上述是实机验收步骤；本轮已完成构建验证，音频听感需在 Switch 上按本节确认。

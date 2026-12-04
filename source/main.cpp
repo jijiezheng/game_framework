@@ -349,6 +349,11 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
 
             if (down & platform::kInputSave) {
                 shell.enterSaveGame();
+                // 防御：enterSaveGame 仅在 Game 模式下生效；若未切入 SaveGame，
+                // 子循环等不到有效的退出路径，会一直空转到后端关闭。
+                if (shell.view().mode != shell::ShellMode::SaveGame) {
+                    break;
+                }
                 while (backend.running()) {
                     const platform::InputMask save_down = backend.pollInput();
                     // 菜单时间不累积：回游戏第一帧的 dt 只算菜单退出后的时间

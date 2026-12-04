@@ -106,6 +106,15 @@ bool VnView::load(const Graph &graph) {
         mStage.displayLines(), mStage.page(), mStage.pageSize()));
     mLastNodeId = mStage.nodeId();
     mLastPage = mStage.page();
+    // 不变量：update() 对 NeedChoice / Ended / Error 在换页检测之前提前返回，
+    // 首节点即这些状态时 changed 永远为 false，得不到 update() 里的整页全显。
+    // 这里必须与 update() 的 changed && (...) 分支用同一组状态显式全显；
+    // 否则 renderBody 用全局序号 0 截断，玩家只看到选项 / 空白正文。
+    if (mStage.kind() == StepResult::Kind::NeedChoice ||
+        mStage.kind() == StepResult::Kind::Ended ||
+        mStage.kind() == StepResult::Kind::Error) {
+        revealAllText();
+    }
     return ok;
 }
 
