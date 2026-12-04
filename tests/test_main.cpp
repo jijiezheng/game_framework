@@ -10,6 +10,8 @@
 #include "test_voice_contract.cpp"
 // 存档读取 + 恢复静默端到端单测同样复用上述 helper，必须在其后并入
 #include "test_restore_roundtrip.cpp"
+// 行切分与行↔页映射纯逻辑单测同样并入本翻译单元，不新增 CMake 源文件
+#include "test_block_lines.cpp"
 // 背景过渡纯逻辑单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_background_fade.cpp"
 // 样例包字体覆盖度单测同样并入本翻译单元，不新增 CMake 源文件
