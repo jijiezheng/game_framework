@@ -6,6 +6,8 @@
 #include "test_stage.cpp"
 // 样例包单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_sample_pack.cpp"
+// 平台层文件 SaveBackend 单测同样并入本翻译单元
+#include "test_file_save_backend.cpp"
 #include <algorithm>
 #include <string>
 
