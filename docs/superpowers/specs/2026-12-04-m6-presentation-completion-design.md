@@ -74,6 +74,16 @@ Shell 菜单与鉴赏、Switch 平台后端与真实 BGM/SE。但对照实际游
   `SwitchBackend::pollInput()` 多一条映射。
 - 存档菜单复用 `ShellMode::SaveGame`，`Shell` 只产出 `ShellActionKind::SaveGame{slot}`，
   `main` 负责 `CommitSlotSave` 并刷新槽位占用。失败时菜单保留并显示错误，不静默吞。
+- **接线修正**：`runGame()` 当前签名（`main.cpp:254`）没有 `Shell` 或 renderer 参数，
+  保存菜单必须在 `runGame` 的 while 循环内实现，把 `shell::Shell&` 与 `ShellViewRenderer&`
+  作为新增入参由 `main` 传入（`main` 二者都已存在）。游戏循环在同一个 `down` 上分流：
+  `down & kInputSave` → `shell.enterSaveGame()` 进入**保存子循环**；子循环内调 `shell.handle()`，
+  Confirm 拿到 `SaveGame{slot}` → `CommitSlotSave` → `notifySaveDone()` 并 break 回游戏循环，
+  Cancel → 回 Game 并 break。子循环期间**继续** `backend.present()` 渲染 shell view，
+  但**不**调 `view.update()`（不推进 core/cue/打字机）。
+- **dt 与自动翻页**：保存子循环仍每帧刷新 `last_ticks`（用 `backend.nowMs()`），
+  使返回游戏时 `dt` 从进入菜单那一刻起算，不累积菜单停留时长；`mPace.observeInput()` 在
+  菜单期间不调用，返回后第一帧若有按键则自然清零。这条是必须实现的，不得留给实施者猜。
 
 ### 4.3 打字机状态归属 — A：独立 header-only 纯逻辑，VnView 持有
 
@@ -90,8 +100,12 @@ Shell 菜单与鉴赏、Switch 平台后端与真实 BGM/SE。但对照实际游
 - A（采用）：`ReadingPace::shouldAutoAdvance()` 只在文本全显后调用；未全显时只喂打字机。
   代价：自动翻页总时长 = 逐字时长 + 停留阈值，比 M5 更长。
 - B：并行计时。代价：会在字没打完时翻页，属于实际体验 bug，不可接受。
-- A 键语义：未全显 → 立即全显当前页并补播 cue（不翻页）；已全显 → 走既有 Advance。
-  `Stage` 新增 `StageInput::RevealAll` 触发 `mCues.onInstantReveal(false)`。
+- A 键语义：未全显 → 立即全显**当前页**并触发本页范围内的 `at_char` cue（不翻页）；
+  已全显 → 走既有 Advance。实现上不新增 `StageInput`：`VnView::revealAllText()` 先把打字机
+  置为 completed，再以 `PageCharOffset + 本页字符数` 调用既有的 `Stage::revealChars(global)`。
+- **不要**用 `mCues.onInstantReveal(false)` 来实现 RevealAll：它是「跳过」语义，会补播后续页
+  的 cue（见 `cue.h` 的 `onInstantReveal`），与「只全显本页」不符。`onInstantReveal` 只继续用于
+  `SkipToEnd`。
 
 ### 4.5 立绘资源与尺寸 — A：appearanceId 优先，高度 720 等比缩放
 
@@ -102,14 +116,24 @@ Shell 菜单与鉴赏、Switch 平台后端与真实 BGM/SE。但对照实际游
   与既有资源解析不一致。
 - CG：`cg_asset_id` 非空时按全屏铺满绘制，与背景同一套纹理缓存与负缓存。
 - `motion` 字段不驱动动画。
+- **资源侧前置条件**：作者指南 §4.1 当前只列了背景与 `gfx/char/*.png` 的目录约定，
+  没有把立绘/CG assetId 注册进 `manifest.assets` 的说明；样例包 `assets` 也只有 bg/bgm/se。
+  本里程碑要同步更新作者指南 §4.1 与样例包 manifest，明确「立绘/CG/语音 assetId 必须注册到
+  `manifest.assets`，框架不按目录猜路径」，否则这条设计在数据侧无法落地。
 
-### 4.6 语音音量与打断 — A：复用 se 通道语义，独立 chunk 缓存
+### 4.6 语音音量与打断 — A：复用 se 音量，语音固定 channel 0
 
 - A（采用）：`AudioSink` 新增 `playVoice(path, interrupt_previous)`；`SwitchBackend`
-  用固定 voice channel（0）播放，`interrupt_previous` 时先 `Mix_HaltChannel(0)`；
+  用固定 voice channel 0 播放，`interrupt_previous` 时先 `Mix_HaltChannel(0)`；
   音量跟随 `se_volume`。代价：语音与 SE 不能独立调音量。
 - B：新增 `voice_volume` 设置。代价：改 `ShellSettings` 序列化与设置页，超出本里程碑目标。
 - 语音仅在 `applyStep()` 里触发；`onAfterRestore()` 不触发（保持恢复静默）。
+- **两个必须处理的冲突**：
+  1. SE 当前用 `Mix_PlayChannel(-1, chunk, 0)`（`switch_backend.cpp:70`），会自动抢到空闲
+     channel，可能占用 voice 的 channel 0，打断语音。修正：SE 播放前 `Mix_ReserveChannels(1)`
+     保留 channel 0 专供语音（在 `init()` 里调用一次），SE 用 -1 自动分配时不会碰保留通道。
+  2. 语音格式：`Mix_LoadWAV` 只吃 WAV；作者指南 §4.3 已注明 OGG 语音需转 WAV。
+     本里程碑只支持 WAV，非 WAV 资源加载失败时静默跳过并记日志，不 Fatal。
 
 ### 4.7 读档后文本状态 — A：全显，不回放逐字
 
@@ -137,7 +161,12 @@ enum InputBit {
 ```cpp
 enum class ShellMode { Boot, PackSelect, Title, LoadGame, SaveGame,
                        Gallery, Settings, Credits, Game, Fatal };
-struct ShellAction { ShellActionKind kind; std::string pack_root; int slot; };
+// 默认值必须保留：既有调用点依赖 ShellAction() 得到 kind=None / slot=-1
+struct ShellAction {
+    ShellActionKind kind = ShellActionKind::None;
+    std::string pack_root;
+    int slot = -1;
+};
 enum class ShellActionKind { None, StartGame, LoadGame, SaveGame, Quit };
 
 void enterSaveGame();   // 仅从 Game 调用；复制 Game 视图，显示 3 槽占用
@@ -161,17 +190,33 @@ struct Typewriter {
     std::size_t advance(int scaled_delta_ms);   // 返回本次新增字符数
 };
 
-// 纯函数：第 page 页在 displayLines 里的全局字符起始偏移
+// 纯函数：三个数必须一次定义清楚，避免实施者各自猜语义
 std::size_t PageCharOffset(const std::vector<std::string>& lines,
-                           std::size_t page, std::size_t page_size);
+                           std::size_t page, std::size_t page_size); // 全局起始字符偏移
+std::size_t PageCharCount(const std::vector<std::string>& lines,
+                          std::size_t page, std::size_t page_size);  // 本页字符数
+// 渲染截断的唯一可测入口：返回 displayLines 到全局字符序号 revealed 为止的可见子串集合
+std::vector<std::string> VisiblePrefix(const std::vector<std::string>& lines,
+                                       std::size_t revealed);
 ```
-`advance()` 用 `carry_ms += scaled_delta_ms`，每满 `1000/30` 毫秒出一个字符（整数除法，
-按倍率已缩放后的 ms 计）。`PageCharOffset` 用 `Utf8CharBytes` 逐字符计数，host 可测。
+- `advance()` 用 `carry_ms += scaled_delta_ms`，每满 `1000/30` 毫秒出一个字符（整数除法，
+  按倍率已缩放后的 ms 计）。
+- **`charIndex` 语义锁死**：`Stage::revealChars(n)` 的 `n` 是 `displayLines` 拼起来后的
+  **全局 UTF-8 字符序号**（折行后的行相连，不含 `\n`），与 `content.h:284` 里 `charIndex`
+  的解析口径一致。`PageCharOffset` 用 `detail::Utf8CharBytes` 逐字符计数，host 可测。
+- `content.h` 当前把 `charIndex <= 0` 一律解析为 0（`content.h:284`），即「显示第 1 个字符时
+  触发」与「未指定」无法区分。本里程碑不改解析器（避免破坏契约），作者指南补充说明：
+  `charIndex` 从 1 起；写 0 等价于 1。
 
 ### 5.4 VnView 逐字与绘制（`source/vnview.h/.cpp`）
 
 - 新增成员 `presentation::Typewriter mTypewriter`；记录上次 `(node_id, page)` 二元组，
-  变化时 `configure(PageCharCount(...))` 并按情况 `revealAll()`。
+  变化时 `configure(PageCharCount(mStage.displayLines(), mStage.page(), mStage.pageSize()))`
+  并按情况 `revealAll()`（读档恢复 / `SkipToEnd` 后全显，普通换页从 0 起）。
+- **注入路径必须在 `VnView` 构造里打通**：`Stage` 在 `vnview.cpp:71` 的初始化列表里构造，
+  所以 `VnView` 构造函数也要追加 `PlayVoiceFn play_voice / void* voice_context` 两个尾参
+  （旧 4 参与 9 参构造保留并委托为 nullptr），再转交给 `mStage`。只改 `main` 的回调、
+  不经过 `VnView`，语音永远不会触发。
 - `update()`：原始 `ms` 经 `mPace.scaledDeltaMs()` 后同时喂 `mStage.advanceTime()` 与
   `mTypewriter.advance()`；每次新增字符后算全局偏移并调 `stage.revealChars(global)`。
 - `renderBody()`：按 `mTypewriter.revealed()` 截断每行（UTF-8 安全），未显部分不画。
@@ -181,31 +226,45 @@ std::size_t PageCharOffset(const std::vector<std::string>& lines,
 - HUD 提示增加「X:存档」。
 - 新增 `void revealAllText()`：供 `main` 在读档恢复后调用。
 
-### 5.5 Stage 新增 RevealAll 入口（`source/presentation/stage.h`）
+### 5.5 Stage 不新增输入枚举
+
+审查后撤销最初的 `StageInput::RevealAll` 方案（它会误用 `onInstantReveal` 补播后续页 cue）。
+`Stage` 的 `StageInput` 枚举与 `handle()` 语义**保持不变**；「立即全显本页」由 `VnView` 调
+`mTypewriter.revealAll()` + `mStage.revealChars(globalEnd)` 完成，完全在既有 API 上组合。
+`SkipToEnd` 仍由 `VnView::update` 在 Cancel 时调用，语义不变。
+
+### 5.5a 文本截断与 cue 触发顺序（关键）
+
+每帧顺序固定为：`mStage.advanceTime(scaled_ms)` → `mTypewriter.advance(scaled_ms)` →
+若新增字符则 `mStage.revealChars(PageCharOffset + revealed)` → 渲染截断。
+`revealChars` 只触发 `charIndex <= 全局序号` 的 cue，且 `cue.triggered` 去重，因此逐字推进
+不会重复播；`A` 全显时用本页末全局序号调用，只触发本页 cue，不会碰到后续页。
+
+### 5.6 语音回调（完整注入链，四处都要改）
 
 ```cpp
-enum class StageInput { Advance, SkipToEnd, ChoiceUp, ChoiceDown, Dismiss, RevealAll };
-```
-`handle(RevealAll)` 在 NeedAdvance / NeedChoice 下调用 `mCues.onInstantReveal(false)` 并返回
-true，不改 page、不推进核心。`SkipToEnd` 语义不变（末页 + 全显）。
-
-### 5.6 语音回调（`source/presentation/stage.h` + `source/main.cpp`）
-
-```cpp
+// 1) source/presentation/stage.h：新 typedef + Stage 构造追加两个可选尾参
 typedef void (*PlayVoiceFn)(const std::string& asset_id,
                             bool interrupt_previous, void* context);
-// Stage 构造追加两个可选尾参：play_voice = nullptr, voice_context = nullptr
+// 构造尾参：… PlayBgmFn play_bgm, void* bgm_context,
+//           PlayVoiceFn play_voice = nullptr, void* voice_context = nullptr
+// 2) source/vnview.h/.cpp：构造追加尾参并转交 mStage（见 5.4）
+// 3) source/main.cpp：playVoiceCallback 用 resolveAssetPath 取路径，调 audio->playVoice
+// 4) source/platform/platform_backend.h + switch_backend.cpp：接口与实现
 ```
 `applyStep()` 在 `mContent.audio.voice.present` 且回调非空时调用；`replaySnapshot()` /
-`onAfterRestore()` 不调用。`main` 新增 `playVoiceCallback`，用 `resolveAssetPath` 取路径后调
-`backend.audio()->playVoice(path, interrupt_previous)`。
+`onAfterRestore()` 不调用。缺任何一处语音都不会响——实施时按这条链逐项勾验。
 
 ### 5.7 Switch 语音实现（`source/platform/switch_backend.cpp`）
 
-- `AudioSink` 新增 `virtual void playVoice(const std::string& path, bool interrupt_previous) = 0`。
-- 实现：固定 channel 0；`interrupt_previous` 时 `Mix_HaltChannel(0)`；
-  `Mix_LoadWAV` chunk 按路径缓存，`Mix_PlayChannel(0, chunk, 0)`。
-- `setVolumes()` 用 `Mix_VolumeChunk` 或播放前 `Mix_Volume(0, se_volume)` 应用音量。
+- `AudioSink` 是抽象基类，新增纯虚函数 `playVoice` 后，`SwitchBackend` 必须同步实现，
+  否则实例化失败（`main` 持有的指针来自它）。host 侧目前无 `AudioSink` 的测试替身，
+  纯虚扩展不会破坏 host 测试。
+- 实现：固定 channel 0；`init()` 里 `Mix_ReserveChannels(1)`；`interrupt_previous` 时
+  `Mix_HaltChannel(0)`；`Mix_LoadWAV` chunk 按路径缓存，`Mix_PlayChannel(0, chunk, 0)`。
+- 音量：播放前 `Mix_Volume(0, se_volume)`（channel 级，避免 `Mix_VolumeChunk` 影响同一
+  chunk 被 SE 复用时的音量）。
+- 非 WAV 加载失败静默跳过并 `log()`，不 Fatal。
 - `shutdown()` 释放缓存 chunk。
 
 ### 5.8 存档接线（`source/main.cpp`）
@@ -220,12 +279,17 @@ typedef void (*PlayVoiceFn)(const std::string& asset_id,
 
 ### 6.1 Host 单测（`tests/build/core_tests.exe`，190 → 约 210）
 
-- `tests/test_typewriter.cpp`（新）：速率映射、逐字推进、全显、页偏移 UTF-8 计数、
-  多字节字符不被截断成半个。由 `test_main.cpp` 直接 include。
-- 打字机与 cue 联动：用 `Stage` + `Typewriter` 组合验证 `at_char` 在对应字符触发。
-- `Stage::handle(RevealAll)`：不翻页不推进、补播 cue。
-- Shell SaveGame：进入/取消/选槽/失败保留/返回 Game，槽位占用刷新。
-- 契约测试：`PlayVoiceFn` 注入形状与调用次数（host 无平台后端，用记录回调）。
+- `tests/test_typewriter.cpp`（新）：速率映射、逐字推进、全显、`PageCharOffset` /
+  `PageCharCount` 的 UTF-8 计数、多字节字符不被截断成半个。由 `test_main.cpp` 直接 include。
+- 打字机与 cue 联动：用 `Stage` + `Typewriter` 组合验证 `at_char` 在对应全局字符触发，
+  且「只全显本页」不触发后续页 cue（审查 Blocking 3 的回归锁）。
+- 文本截断契约：因为 `VnView` 渲染依赖 SDL 无法 host 测，把「给定 lines / revealed 返回可见
+  子串」做成 `typewriter.h` 里的纯函数 `VisiblePrefix(lines, revealed)`，host 测它，
+  `renderBody` 只调用它。这是渲染逻辑唯一可测的入口，不得省略。
+- Shell SaveGame：进入/取消/选槽/失败保留/返回 Game，槽位占用刷新；`ShellAction()` 默认值
+  回归（防止照抄示例时漏掉 kind/slot 默认值）。
+- 语音注入链：用记录回调做 `PlayVoiceFn` 契约测试，覆盖 `applyStep` 触发、`onAfterRestore`
+  不触发；`VnView` 转发链靠签名编译 + grep 验收（与 `test_vnview_contract.cpp` 既有做法一致）。
 - 回归：既有 190 例全绿，尤其 `stage_restore_*`、`switch_backend_*dedup*`。
 
 ### 6.2 Switch 构建
@@ -254,8 +318,10 @@ typedef void (*PlayVoiceFn)(const std::string& asset_id,
 5. A 键未全显时只全显不翻页 — 代价：翻页多按一次。
 6. 立绘 assetId 取 appearanceId 优先 — 代价：数据包必须把 appearanceId 注册到 manifest assets。
 7. dimmed 用 alpha 128 固定值 — 代价：不可配置。
-8. 语音复用 channel 0 与 se_volume — 代价：语音与 SE 不独立。
+8. 语音复用保留的 channel 0 与 se_volume；SE 用 -1 自动分配 — 代价：语音与 SE 不独立，
+   且必须 `Mix_ReserveChannels(1)`，否则 SE 会抢走语音通道。
 9. 读档后文本全显 — 代价：不恢复到存档时的逐字位置。
-10. 保存菜单期间游戏循环暂停推进 — 代价：玩家在菜单里停留不消耗 cue 时间。
-11. 新测试直接 include 进 test_main.cpp — 代价：test_main.cpp 多一行 include。
-12. 不改 tests/CMakeLists.txt — 代价：新逻辑必须 header-only 或并入已有 TU。
+10. RevealAll 用既有 `revealChars` 而非 `onInstantReveal` — 代价：后续页 cue 不补播（这是有意的）。
+11. 保存菜单期间游戏循环暂停推进 — 代价：玩家在菜单里停留不消耗 cue 时间。
+12. 新测试直接 include 进 test_main.cpp — 代价：test_main.cpp 多一行 include。
+13. 不改 tests/CMakeLists.txt — 代价：新逻辑必须 header-only 或并入已有 TU。
