@@ -436,3 +436,18 @@ TEST(shell_slot_occupancy_display) {
     CHECK(ui.view().items[1].find("已保存") != std::string::npos);
     CHECK(ui.view().items[2].find("空") != std::string::npos);
 }
+
+TEST(shell_set_hint_is_visible) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    CHECK(BootOnePack(ui, error));
+    CHECK(ui.view().mode == shell::ShellMode::Title);
+    CHECK(ui.view().hint.empty());
+
+    ui.setHint("存档目录不可写，本次以临时存档运行");
+    CHECK(ui.view().hint == "存档目录不可写，本次以临时存档运行");
+
+    ui.setHint(std::string());
+    CHECK(ui.view().hint.empty());
+}

@@ -134,15 +134,13 @@ bool storageWritable() {
     return true;
 }
 
-// Shell 只暴露 const view()；提示是纯展示文案，不参与状态机决策。
-// EnterTitle 会清空 hint，所以壳层每帧重新贴一次。
+// 提示是纯展示文案；EnterTitle 会清空 hint，所以壳层每帧重新贴一次
 void applyWarning(shell::Shell &shell, const std::string &warning) {
     if (warning.empty() || shell.view().mode != shell::ShellMode::Title) {
         return;
     }
-    shell::ShellView &view = const_cast<shell::ShellView &>(shell.view());
-    if (view.hint != warning) {
-        view.hint = warning;
+    if (shell.view().hint != warning) {
+        shell.setHint(warning);
     }
 }
 
@@ -357,9 +355,11 @@ int main(int argc, char **argv) {
     // 包索引是框架启动配置：缺文件 → 单包回退；存在但解析失败 → Fatal
     shell::PackIndex index;
     const std::string index_path = JoinPath(kContainerRoot, kPackIndexRel);
+    bool index_present = false;
     FILE *index_probe = std::fopen(index_path.c_str(), "rb");
     if (index_probe != nullptr) {
         std::fclose(index_probe);
+        index_present = true;
         std::string raw;
         std::string index_error;
         if (!provider.read(index_path, raw) ||
@@ -371,20 +371,26 @@ int main(int argc, char **argv) {
 
     std::vector<GamePack> packs;
     if (!startup_failed) {
-        std::vector<std::string> roots = index.roots;
-        if (roots.empty()) {
-            roots.push_back(kContainerRoot);
-        }
-        for (size_t i = 0; i < roots.size(); ++i) {
-            const std::string root = resolveContainerPath(roots[i]);
-            GamePack pack;
-            std::string err;
-            if (!LoadGamePack(root, provider, pack, err)) {
-                startup_failed = true;
-                fatal_message = err.empty() ? "游戏包加载失败" : err;
-                break;
+        // 只有索引文件不存在才回退单包；索引存在且解析成功但 packs 为空是配置错误
+        if (index_present && index.roots.empty()) {
+            startup_failed = true;
+            fatal_message = "包索引 packs 为空，没有可加载的游戏包";
+        } else {
+            std::vector<std::string> roots = index.roots;
+            if (!index_present) {
+                roots.push_back(kContainerRoot);
             }
-            packs.push_back(pack);
+            for (size_t i = 0; i < roots.size(); ++i) {
+                const std::string root = resolveContainerPath(roots[i]);
+                GamePack pack;
+                std::string err;
+                if (!LoadGamePack(root, provider, pack, err)) {
+                    startup_failed = true;
+                    fatal_message = err.empty() ? "游戏包加载失败" : err;
+                    break;
+                }
+                packs.push_back(pack);
+            }
         }
     }
 

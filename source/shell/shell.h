@@ -212,6 +212,11 @@ class Shell {
         RebuildGalleryLines();
     }
 
+    // 平台层展示用提示（存储降级警告等）；不参与状态机决策，EnterTitle 会清空
+    void setHint(const std::string &hint) {
+        view_.hint = hint;
+    }
+
     void setSlotOccupancy(bool slot0, bool slot1, bool slot2) {
         slot_occupied_[0] = slot0;
         slot_occupied_[1] = slot1;
