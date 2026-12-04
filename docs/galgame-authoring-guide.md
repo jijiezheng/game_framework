@@ -22,7 +22,7 @@
 
 `source/main.cpp` 通过 `LoadGamePack("romfs:/", ...)` 加载游戏包 manifest：剧本入口由 `manifest.entry` 指定，字体由 `manifest.font` 指定，框架侧没有写死剧本名。v1 指令流路线已废弃；`story.json` 只作为遗留脚手架留在独立游戏包目录中，主流程不使用。
 
-真实游戏数据（剧本、图片、字体）**已迁到仓库外的独立游戏包目录** `F:/ai/game_dev-gamepack/`，仓库 `romfs/` 只剩 `.gitkeep`。因此当前 `.nro` 不含游戏数据，实机会在 manifest 加载处停止——这是 M1 的预期边界，真实包加载留到 M5 平台后端实现后验证。
+真实游戏数据（剧本、图片、字体）**已迁到仓库外的独立游戏包目录** `F:/ai/game_dev-gamepack/`，仓库 `romfs/` 只剩 `.gitkeep`。因此默认 `.nro` 不含游戏数据（M1 迁出时的预期边界）；真实包加载从 M4 起已支持，通过容器根 `packs/index.json` 挂载（§13.1），也可用 `make ROMFS=examples/sample_gamepack` 打入样例包验证（§10、§14）。
 
 **结论**：在迁出之前，框架能编译、能跑、能在实机上翻页和选项，也能走到结局（三种选项策略中「按步数轮换」到达 `NANA_M08`，27 步）。但**瓶颈不在核心，而在「契约数据 → 表现层消费」这条闭环**：解析器已就绪，剧本里却没有 scene / audio 数据。
 
@@ -55,7 +55,7 @@ F:/ai/game_dev-gamepack/  独立游戏包目录（仓库外，不纳入 git）
 
 `Makefile` 里 `SOURCES := source source/core source/manifest source/platform source/gamepack`，`INCLUDES := include source`——核心必须一起编进来，且表现层用 `#include "core/xxx.h"` 引核心头文件。
 
-`romfs/` 整个目录会被打包进 `.nro`。M1 起真实数据已从仓库迁出，`.nro` 不再包含剧本和字体；M5 平台后端完成后才会把游戏包挂到运行时资源根。仓库内另有一份只用于验证加载契约的极简样例包 `examples/sample_gamepack/`，见 §10。
+`romfs/` 整个目录会被打包进 `.nro`。M1 起真实数据已从仓库迁出，`.nro` 不再包含剧本和字体；从 M4 起真实包可通过容器根 `packs/index.json` 挂到运行时资源根（§13.1），样例包可用 `make ROMFS=examples/sample_gamepack` 打包验证（§10、§14）。仓库内另有一份只用于验证加载契约的极简样例包 `examples/sample_gamepack/`，见 §10。
 
 ---
 
@@ -639,7 +639,7 @@ D2_G00 → D2_J01 → D2_G00 ↺
 8. **编译**：双击 `build.bat`，产出 `game_dev.nro`（全量约 24 秒）。M1 起游戏数据在仓库外，`romfs/` 只剩 `.gitkeep`，所以 `.nro` 不含剧本/字体；剧本或资源内容变化后必须 `make clean && make`，增量 make 会打包旧数据
    - **必须走 devkitPro 自己的 MSYS2 shell**，不要在本机 Git Bash / cmd 里直接 `make`。`build.bat` 就是 `"F:\devkitPro\usr\bin\bash.exe" -lc "cd /f/ai/game_dev && make"`，只有在这个 shell 里 `DEVKITPRO=/opt/devkitpro` 才是有效挂载点
    - 在外部 shell 里直接 `make` 会踩两个坑：① `base_tools` 用 `sed 's/^\([a-zA-Z]\):/\/\1/'` 从 `DEVKITPRO` 推导 `DEVKITPATH`，本机 MSYS2 的 `sed` 会吃掉 `\/` 转义导致 `DEVKITPATH` 变成空串，于是 `portlibs` 头文件和编译器路径全丢；② make 不把 `TMP`/`TEMP`/`TMPDIR` 传给子进程，gcc 退回 `C:\WINDOWS` 建临时文件并报 `Cannot create temporary file in C:\WINDOWS\`
-9. **实机验证**：`.nro` 拷到 SD 卡，通过 hbmenu 启动（**按住 R 点开已装游戏**的方式进入，否则 HID 权限不完整）。M1 预期在 manifest 加载处停止（`sdmc:/game_dev.log` 里为 `G2 MANIFEST_FAIL`），真实包加载留到 M5 平台后端实现后验证
+9. **实机验证**：`.nro` 拷到 SD 卡，通过 hbmenu 启动（**按住 R 点开已装游戏**的方式进入，否则 HID 权限不完整）。M1 时的默认包会在 manifest 加载处停止（`sdmc:/game_dev.log` 里为 `G2 MANIFEST_FAIL`）；M4 起真实包由 `packs/index.json` 挂载，M5 的音频实机步骤见 §14。
 
 ---
 
@@ -782,11 +782,11 @@ M3 的 BGM / SE 播放回调都只打日志（假回调），不接 `Mix_PlayMus
 
 | 项 | M3 现状 | 归属 |
 | --- | --- | --- |
-| 逐字打字机渲染 | `Stage::revealChars(n)` 只是 `at_char` cue 的驱动入口，正文仍按整段折行整屏绘制 | M5 平台后端及后续表现层增强（M3 明确非目标） |
-| 角色立绘绘制 | `characters` 只作为快照持续字段累积，不绘制、不做 motion | M5 平台后端渲染 |
-| video | `video` 是一次性快照字段，只可被单测验证，不渲染 | M5 平台后端渲染 |
-| 淡入 / 背景 transition | 快照只保存静态 `assetId`，`transition` 保留在 `content()` | M5 平台后端渲染 |
-| 真实音频 | BGM / SE 回调只打日志，不接实际播放器 | M5 平台后端（真实出声按路线图锁定在 M5 验收） |
+| 逐字打字机渲染 | `Stage::revealChars(n)` 只是 `at_char` cue 的驱动入口，正文仍按整段折行整屏绘制 | 后续表现层增强（M5 未交付，M3 明确非目标） |
+| 角色立绘绘制 | `characters` 只作为快照持续字段累积，不绘制、不做 motion | 后续表现层渲染（M5 未交付） |
+| video | `video` 是一次性快照字段，只可被单测验证，不渲染 | 后续表现层渲染（M5 未交付） |
+| 淡入 / 背景 transition | 快照只保存静态 `assetId`，`transition` 保留在 `content()` | 后续表现层渲染（M5 未交付） |
+| 真实音频 | M3 时 BGM / SE 回调只打日志，不接实际播放器 | **M5 已交付**：Switch 后端经 SDL_mixer 播放真实 BGM / SE（§14） |
 
 ### 12.5 当前测试规模
 
@@ -833,3 +833,28 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 ### 13.4 `+` 键在游戏中返回标题
 
 菜单中 `+` 与标题页“退出”等价，直接退出应用；游戏中 `+` 改为**返回标题**：提交当前已见 CG 与已读节点，但**不记结局**。正常走到 `Ended` 时才把 `endingId()` 写入全局解锁；主动退出传空结局，因此中途看到的 CG 与已读节点也不会丢。情节结束或返回标题后，Shell 回到标题页并刷新鉴赏数据。
+
+---
+
+## 14. 平台后端与 M5 边界
+
+M5 把平台能力收进 `platform::PlatformBackend` / `platform::AudioSink`（`source/platform/platform_backend.h`），`main` 不再直接依赖 SDL / libnx。Switch 真后端在 `source/platform/switch_backend.{h,cpp}`：`switch.h`、HID、romfs、sdmc 的调用**只出现在这两个文件**；core / presentation / shell 保持零平台头。
+
+### 14.1 已交付
+
+- **真实音频**：`SwitchBackend` 经 SDL_mixer 播放 BGM / SE（44100 Hz / 立体声 / 8 声道），BGM 按路径去重。进入游戏时按 Stage 快照同步一次 BGM，离开游戏（Plus 返回标题、结局、加载失败等所有退出路径）再同步一次停止；音频初始化失败时降级为静音，不中断游戏。
+- **设置消费**：`settings` 的 `bgm_volume` / `se_volume` 在进入游戏时经 `setVolumes` 下发；`text_speed` / `auto_advance` 每次进入游戏时注入 VnView。
+- **节奏语义**：`text_speed` 是 `ReadingPace` 的节奏倍率（0..3 → 0.5 / 1 / 1.5 / 2 倍），影响 cue 计时与翻页节奏，**不是逐字打字机**。`auto_advance` 仅在 `NeedAdvance` 挂起态按原始毫秒计时自动推进；`NeedChoice`、终态与错误态不自动推进，一次按键输入会清零计时。
+- **桌面 / Web 后端**：尚未实现；接口已平台解耦，后续按同一 `PlatformBackend` 契约接入。
+
+### 14.2 仍未交付
+
+逐字打字机、角色立绘（含 motion）、video 播放、淡入 / 背景 transition 都属后续表现层工作（M6 或后续），M5 未交付这些渲染效果；桌面 / Web 后端同样归 M6 或后续。
+
+### 14.3 Switch 实机验证步骤
+
+1. 在 devkitPro MSYS2 shell 中构建样例包产物：`"F:/devkitPro/usr/bin/bash.exe" -lc "cd /f/ai/game_dev && make ROMFS=examples/sample_gamepack"`（需要干净构建时先 `make clean`）。
+2. 把产出的 `.nro` 拷到 Switch SD 卡，在 hbmenu 中**按住 R** 点开该游戏（否则 HID 权限不完整）。
+3. 确认 BGM / SE 实际出声；按 `+` 返回标题后 BGM 停止；在标题页读档恢复游戏后 BGM 继续播放。日志见 `sdmc:/game_dev.log`。
+
+> 上述是实机验收步骤；本轮已完成构建验证，音频听感需在 Switch 上按本节确认。
