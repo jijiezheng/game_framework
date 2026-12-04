@@ -32,22 +32,42 @@ inline bool UseMapChoiceRendering(const ContentView &view, std::size_t choice_co
     return view.menu_map.items.size() == choice_count;
 }
 
+namespace detail {
+
+// 先按安全区间夹住缩放结果再做 lround：区间端点均为整数且落在 long long 内，
+// 保证后续 int 转换不会溢出；lo 可为负，用于保留画面外的起点求交集。
+inline long long scaleRectComponent(double value, double scale, double lo, double hi) {
+    const double scaled = value * scale;
+    if (!std::isfinite(scaled)) {
+        return static_cast<long long>(lo);
+    }
+    if (scaled <= lo) {
+        return static_cast<long long>(lo);
+    }
+    if (scaled >= hi) {
+        return static_cast<long long>(hi);
+    }
+    return static_cast<long long>(std::lround(scaled));
+}
+
+} // namespace detail
+
 inline ChoiceRect MapRectToScreen(const std::vector<int> &rect, int screen_w, int screen_h) {
     ChoiceRect out = {0, 0, 0, 0};
     if (screen_w <= 0 || screen_h <= 0) {
         return out;
     }
 
-    int x = 0;
-    int y = 0;
-    int w = 0;
-    int h = 0;
+    long long x = 0;
+    long long y = 0;
+    long long w = 0;
+    long long h = 0;
     if (rect.size() == 5) {
-        // 5 元素形状：[mode, x1, y1, x2, y2]
+        // 5 元素形状：[mode, x1, y1, x2, y2]；用 64 位相减避免 int 溢出
         x = rect[1];
         y = rect[2];
-        w = rect[3] - rect[1];
-        h = rect[4] - rect[2];
+        w = static_cast<long long>(rect[3]) - static_cast<long long>(rect[1]);
+        h = static_cast<long long>(rect[4]) - static_cast<long long>(rect[2]);
     } else if (rect.size() == 4) {
         // 4 元素形状：[x, y, w, h]
         x = rect[0];
@@ -63,16 +83,27 @@ inline ChoiceRect MapRectToScreen(const std::vector<int> &rect, int screen_w, in
 
     const double scale_x = static_cast<double>(screen_w) / 1024.0;
     const double scale_y = static_cast<double>(screen_h) / 768.0;
-    out.x = static_cast<int>(std::lround(static_cast<double>(x) * scale_x));
-    out.y = static_cast<int>(std::lround(static_cast<double>(y) * scale_y));
-    out.w = static_cast<int>(std::lround(static_cast<double>(w) * scale_x));
-    out.h = static_cast<int>(std::lround(static_cast<double>(h) * scale_y));
+    // 起点保留 [-screen, 2*screen] 的越界量，尺寸夹到 [0, screen]；
+    // 随后与画面求交，越界时收缩尺寸而不是平移整块矩形，保持 srcrect/dstrect 对齐。
+    const long long mx = detail::scaleRectComponent(
+        static_cast<double>(x), scale_x, -static_cast<double>(screen_w),
+        2.0 * static_cast<double>(screen_w));
+    const long long my = detail::scaleRectComponent(
+        static_cast<double>(y), scale_y, -static_cast<double>(screen_h),
+        2.0 * static_cast<double>(screen_h));
+    const long long mw = detail::scaleRectComponent(
+        static_cast<double>(w), scale_x, 0.0, static_cast<double>(screen_w));
+    const long long mh = detail::scaleRectComponent(
+        static_cast<double>(h), scale_y, 0.0, static_cast<double>(screen_h));
 
-    // 钳制到画面内，避免热点越界导致点击命中错位。
-    out.w = std::max(0, std::min(out.w, screen_w));
-    out.h = std::max(0, std::min(out.h, screen_h));
-    out.x = std::max(0, std::min(out.x, screen_w - out.w));
-    out.y = std::max(0, std::min(out.y, screen_h - out.h));
+    const long long x0 = std::max<long long>(0, std::min<long long>(screen_w, mx));
+    const long long y0 = std::max<long long>(0, std::min<long long>(screen_h, my));
+    const long long x1 = std::min<long long>(screen_w, mx + mw);
+    const long long y1 = std::min<long long>(screen_h, my + mh);
+    out.x = static_cast<int>(x0);
+    out.y = static_cast<int>(y0);
+    out.w = static_cast<int>(std::max<long long>(0, x1 - x0));
+    out.h = static_cast<int>(std::max<long long>(0, y1 - y0));
     return out;
 }
 

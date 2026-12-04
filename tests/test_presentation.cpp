@@ -4,6 +4,7 @@
 // 避免与既有构建入口冲突（graph_check 也不在该列表里）。
 #include "test_harness.h"
 
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -166,6 +167,35 @@ TEST(presentation_parse_menu_map_invalid_rect_skips_item) {
     CHECK(view.valid);
     CHECK(view.menu_map.present);
     CHECK(view.menu_map.items.empty());
+}
+
+TEST(presentation_parse_menu_map_rect_rejects_out_of_range_numbers) {
+    const std::string raw = R"({"menuMap":{"items":[
+        {"label":"ok","rect":[0,10,20,30,40]},
+        {"label":"too_big_signed","rect":[0,2147483648,0,10,10]},
+        {"label":"too_big_unsigned","rect":[0,18446744073709551615,0,10,10]},
+        {"label":"too_small","rect":[0,-2147483649,0,10,10]},
+        {"label":"fraction","rect":[0,10.5,20,30,40]},
+        {"label":"non_number","rect":[0,"10",20,30,40]},
+        {"label":"ok2","rect":[1,100,200,300,400]}
+    ]}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.valid);
+    CHECK(view.menu_map.present);
+    CHECK(view.menu_map.items.size() == 2);
+    CHECK(view.menu_map.items[0].label == "ok");
+    CHECK(view.menu_map.items[0].rect[1] == 10);
+    CHECK(view.menu_map.items[1].label == "ok2");
+    CHECK(view.menu_map.items[1].rect[4] == 400);
+}
+
+TEST(presentation_parse_menu_map_rect_accepts_int_boundaries) {
+    const std::string raw = R"({"menuMap":{"items":[{"label":"edge","rect":[2147483647,-2147483648,0,10,10]}]}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.valid);
+    CHECK(view.menu_map.items.size() == 1);
+    CHECK(view.menu_map.items[0].rect[0] == std::numeric_limits<int>::max());
+    CHECK(view.menu_map.items[0].rect[1] == std::numeric_limits<int>::min());
 }
 
 TEST(presentation_parse_choice_actions_whitelist) {

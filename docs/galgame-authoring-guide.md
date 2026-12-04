@@ -916,7 +916,7 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 
 - `mapAssetId`：菜单底图 `assetId`，必须注册到 `manifest.assets`；绘制时铺满输出。
 - `focusAssetId`：**整屏 1024×768 高亮图**（而非单按钮 sprite），按当前项 `rect` 截取对应区域贴到同一位置；非焦点项不画。
-- `items[].rect`：推荐 5 元素 `[style, x1, y1, x2, y2]`，坐标在 **1024×768 源空间**，按 `lround` 缩放到 1280×720 输出；也兼容 4 元素 `[x, y, w, h]`。其他长度跳过该项。`label` / `node` / `target` 只用于展示与日志，提交的仍是 core 的 `edge_id`。
+- `items[].rect`：推荐 5 元素 `[style, x1, y1, x2, y2]`，坐标在 **1024×768 源空间**，按 `lround` 缩放到 1280×720 输出；也兼容 4 元素 `[x, y, w, h]`。其他长度、非整数或超出 `int` 范围的数字会跳过该项；越界矩形按与画面求交收缩尺寸，不平移整块矩形。**`style` 元素当前被忽略**：是否进入贴图模式只由 `interaction.choiceStyle` 决定（`map` / `hotspot_map`），首值仅占位。**显示的选项文字取自 core 的 choice `label`，不是 `menuMap.items[].label`**；`label` / `node` / `target` 只保留在解析视图中供展示与日志，提交的仍是 core 的 `edge_id`。
 - `items` 必须与 core choices **等长**，否则不进入贴图模式。
 - `choiceStyle` 取 `"map"` **或** `"hotspot_map"` 都启用贴图模式。进入贴图模式还需 `menuMap` 有效（`present` 且 items/choices 等长）且 `mapAssetId` 纹理加载成功。
 - **list 回退**：`choiceStyle: "list"` / 未声明、无 `menuMap`、`items` 与 choices 数量不等、`mapAssetId` 为空或纹理加载失败——任一不满足都回退原有黑框文字列表，并写一条**节流**日志；不 Fatal、不空白、正文照常显示。贴图模式不改变提交路径，普通选项仍走 `SubmitPlayerChoice(edge_id)`。

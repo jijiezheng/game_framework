@@ -4,6 +4,7 @@
 #include "test_harness.h"
 
 #include <cstddef>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -67,6 +68,46 @@ TEST(choice_render_rect_invalid_returns_zero) {
     CHECK(r.y == 0);
     CHECK(r.w == 0);
     CHECK(r.h == 0);
+}
+
+TEST(choice_render_rect_clamp_shrinks_dimensions) {
+    // 右越界：起点保持 1250，宽度从 250 收缩到画面内剩余的 30
+    const ChoiceRect right = MapRectToScreen({0, 1000, 100, 1200, 200}, 1280, 720);
+    CHECK(right.x == 1250);
+    CHECK(right.y == 94);
+    CHECK(right.w == 30);
+    CHECK(right.h == 94);
+
+    // 下越界：高度从 94 收缩到 720-656=64
+    const ChoiceRect bottom = MapRectToScreen({0, 100, 700, 300, 800}, 1280, 720);
+    CHECK(bottom.x == 125);
+    CHECK(bottom.y == 656);
+    CHECK(bottom.w == 250);
+    CHECK(bottom.h == 64);
+}
+
+TEST(choice_render_rect_clamp_negative_origin_shrinks) {
+    const ChoiceRect r = MapRectToScreen({0, -100, -50, 100, 50}, 1280, 720);
+    CHECK(r.x == 0);
+    CHECK(r.y == 0);
+    CHECK(r.w == 125);
+    CHECK(r.h == 47);
+}
+
+TEST(choice_render_rect_extreme_subtraction_degrades_safely) {
+    // INT_MIN - INT_MAX 若用 int 相减会溢出；64 位后为负宽，按无效矩形降级
+    const ChoiceRect r = MapRectToScreen(
+        {0, std::numeric_limits<int>::max(), 0, std::numeric_limits<int>::min(), 100},
+        1280, 720);
+    CHECK(r.x == 0);
+    CHECK(r.y == 0);
+    CHECK(r.w == 0);
+    CHECK(r.h == 0);
+
+    // 正溢出宽被夹到画面可用区域，不产生越界 int
+    const ChoiceRect wide = MapRectToScreen({0, -1, 0, 2147483647, 100}, 1280, 720);
+    CHECK(wide.x == 0);
+    CHECK(wide.w == 1279);
 }
 
 TEST(choice_render_system_action_whitelist) {

@@ -491,6 +491,36 @@ inline InteractionView parseInteraction(const json &root) {
     return out;
 }
 
+// rect 分量必须落在 int 范围内且为整数：先取到 long long 再收窄，
+// 先把 double 夹到 int 边界再转换，避免直接 static_cast<int>(double) 的 UB。
+inline bool parseIntComponent(const json &element, int &out) {
+    long long value = 0;
+    // is_number_integer() 同时匹配有符号和无符号；必须先处理无符号再取 long long。
+    if (element.is_number_unsigned()) {
+        const unsigned long long unsigned_value = element.get<unsigned long long>();
+        if (unsigned_value > static_cast<unsigned long long>(std::numeric_limits<int>::max())) {
+            return false;
+        }
+        value = static_cast<long long>(unsigned_value);
+    } else if (element.is_number_integer()) {
+        value = element.get<long long>();
+    } else {
+        const double n = element.get<double>();
+        if (!std::isfinite(n) || n != std::floor(n) ||
+            n < static_cast<double>(std::numeric_limits<int>::min()) ||
+            n > static_cast<double>(std::numeric_limits<int>::max())) {
+            return false;
+        }
+        value = static_cast<long long>(n);
+    }
+    if (value < static_cast<long long>(std::numeric_limits<int>::min()) ||
+        value > static_cast<long long>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    out = static_cast<int>(value);
+    return true;
+}
+
 inline bool parseMenuMapRect(const json &item, std::vector<int> &rect) {
     const json *value = member(item, "rect");
     if (value == nullptr) {
@@ -506,7 +536,11 @@ inline bool parseMenuMapRect(const json &item, std::vector<int> &rect) {
         if (!element.is_number()) {
             return false;
         }
-        parsed.push_back(static_cast<int>(element.get<double>()));
+        int component = 0;
+        if (!parseIntComponent(element, component)) {
+            return false;
+        }
+        parsed.push_back(component);
     }
     rect = parsed;
     return true;

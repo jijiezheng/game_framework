@@ -283,7 +283,8 @@ void collectProgress(const Graph &graph, presentation::Stage &stage,
     }
 }
 
-// 返回 true 表示正常回到标题；false 表示失败，fatal_message 由 main 画 Fatal
+// 返回 true 表示游戏会话正常结束（含 load / quit 系统动作），去向由调用方按 system_action 决定；
+// 只有无系统动作时才回到标题；false 表示失败，fatal_message 由 main 画 Fatal
 bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
              const IResourceProvider &provider, const GamePack &pack, int slot,
              SaveBackend &settings_backend, SaveBackend &game_backend,
