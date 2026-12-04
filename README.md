@@ -48,7 +48,7 @@ nxlink -a <Switch的IP> /f/ai/game_dev/game_dev.nro
 
 ## 调试点
 
-- `+` 键退出程序
+- 游戏中 `+` 返回标题，菜单中 `+` 退出
 - 摇杆或十字键移动方块
 - 想看 `printf` 输出时用 `nxlink -s`，并把 `nxlinkStdio()` 加到 `main` 开头
 

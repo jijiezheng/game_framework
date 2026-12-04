@@ -113,7 +113,9 @@ public:
           mError() {
     }
 
-    bool load(const Graph &graph) {
+    // 非推进挂载：只接管会话并重置视图状态，不推进核心、不调用任何播放回调。
+    // Graph 必须活得比 Stage 久（Stage 持有指向它的裸指针）。
+    void attach(const Graph &graph) {
         mSession = Session();
         mSession.graph = &graph;
         mSession.diag = nullptr;
@@ -130,7 +132,10 @@ public:
         mChoiceIndex = 0;
         mFinished = false;
         mError.clear();
+    }
 
+    bool load(const Graph &graph) {
+        attach(graph);
         return applyStep(StepUntilSuspendOrEnd(mSession));
     }
 

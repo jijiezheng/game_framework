@@ -39,6 +39,28 @@ void ReadAssets(const json *value, std::map<std::string, std::string> &out) {
     }
 }
 
+// credits 是制作人员数组；仅接受 role/name 均为字符串的对象条目，其余忽略
+void ReadCredits(const json *value, std::vector<CreditLine> &out) {
+    if (value == nullptr || !value->is_array()) {
+        return;
+    }
+    for (json::const_iterator it = value->begin(); it != value->end(); ++it) {
+        if (!it->is_object()) {
+            continue;
+        }
+        const json *role = FindMember(*it, "role");
+        const json *name = FindMember(*it, "name");
+        if (role == nullptr || name == nullptr ||
+            !role->is_string() || !name->is_string()) {
+            continue;
+        }
+        CreditLine line;
+        line.role = role->get<std::string>();
+        line.name = name->get<std::string>();
+        out.push_back(line);
+    }
+}
+
 ManifestStatus Fail(ManifestStatus status, const char *message, std::string &error) {
     error = message;
     return status;
@@ -75,6 +97,7 @@ ManifestStatus LoadManifest(const std::string &raw, Manifest &out, std::string &
     ReadOptionalString(doc, "audio_dir", parsed.audio_dir);
     ReadOptionalString(doc, "framework_min", parsed.framework_min);
     ReadAssets(FindMember(doc, "assets"), parsed.assets);
+    ReadCredits(FindMember(doc, "credits"), parsed.credits);
 
     out = parsed;
     error.clear();

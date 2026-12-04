@@ -2,12 +2,19 @@
 #pragma once
 #include <map>
 #include <string>
+#include <vector>
 
 enum class ManifestStatus {
     Ok,
     ParseError,
     MissingField,
     UnsupportedVersion
+};
+
+// 制作人员条目：role 为职责、name 为姓名
+struct CreditLine {
+    std::string role;
+    std::string name;
 };
 
 struct Manifest {
@@ -19,6 +26,7 @@ struct Manifest {
     std::string audio_dir;
     std::string framework_min;
     std::map<std::string, std::string> assets;
+    std::vector<CreditLine> credits;
 };
 
 // 解析 manifest 文本；失败时 error 写入原因，out 保持不变

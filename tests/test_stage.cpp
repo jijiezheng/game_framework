@@ -718,3 +718,87 @@ TEST(stage_restore_then_new_cue_can_fire) {
     CHECK(plays.ids.size() == se_count + 1);
     CHECK(plays.ids.back() == "se_next");
 }
+
+TEST(stage_attach_does_not_advance_or_play) {
+    Graph graph = MakeChoiceChain({
+        "{\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_A\"},"
+        "\"seList\":[{\"assetId\":\"se_1\","
+        "\"trigger\":{\"mode\":\"immediate\"}}]},\"dialogue\":{\"text\":\"a\"}}"
+    });
+    PlayRecord plays;
+    BgmRecord bgm;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays,
+                RecordBgm, &bgm);
+
+    stage.attach(graph);
+    // 只接管会话：图指针与默认值就位，核心未被推进
+    CHECK(stage.session().graph == &graph);
+    CHECK(stage.session().state.history.empty());
+    CHECK(stage.session().suspend_kind == SuspendKind::None);
+    // 不调用任何播放回调；mStep 仍是默认的 Error 态
+    CHECK(plays.ids.empty());
+    CHECK(bgm.events.empty());
+    CHECK(stage.kind() == StepResult::Kind::Error);
+}
+
+TEST(stage_attach_then_restore_is_silent) {
+    Graph graph = MakeChoiceChain({
+        "{\"scene\":{\"background\":{\"assetId\":\"bg_A\"}},"
+        "\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_A\"},"
+        "\"seList\":[{\"assetId\":\"se_1\","
+        "\"trigger\":{\"mode\":\"immediate\"}}]},\"dialogue\":{\"text\":\"a\"}}",
+        "{\"scene\":{\"background\":{\"assetId\":\"bg_B\"}},"
+        "\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_B\"},"
+        "\"seList\":[{\"assetId\":\"se_2\","
+        "\"trigger\":{\"mode\":\"immediate\"}}]},\"dialogue\":{\"text\":\"b\"}}",
+        "{\"audio\":{\"bgm\":{\"policy\":\"stop\"}},\"dialogue\":{\"text\":\"c\"}}"
+    });
+    PlayRecord plays;
+    BgmRecord bgm;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays,
+                RecordBgm, &bgm);
+
+    // 不经过 load：attach 接管会话后直接驱动核心，Stage 不参与播放
+    stage.attach(graph);
+    const StepResult first = StepUntilSuspendOrEnd(stage.session());
+    CHECK(first.kind == StepResult::Kind::NeedChoice);
+    CHECK(first.node_id == "S_01");
+    CHECK(plays.ids.empty());
+    CHECK(bgm.events.empty());
+
+    RewindStore store;
+    CHECK(RecordCheckpoint(store, stage.session().state.history.size(),
+                           stage.session().state) == Status::Ok);
+    const StepResult second = SubmitPlayerChoice(stage.session(),
+                                                 first.choices[0].edge_id);
+    CHECK(second.kind == StepResult::Kind::NeedChoice);
+    CHECK(RecordCheckpoint(store, stage.session().state.history.size(),
+                           stage.session().state) == Status::Ok);
+    const StepResult third = SubmitPlayerChoice(stage.session(),
+                                                second.choices[0].edge_id);
+    CHECK(third.kind == StepResult::Kind::NeedChoice);
+    CHECK(RecordCheckpoint(store, stage.session().state.history.size(),
+                           stage.session().state) == Status::Ok);
+
+    // 回溯到步 1（S_02），把重新推进的结果交给 Stage 静默恢复
+    StepResult step;
+    CHECK(RewindToStep(stage.session(), store, 1, step) == Status::Ok);
+    CHECK(stage.onAfterRestore(step));
+    CHECK(stage.kind() == StepResult::Kind::NeedChoice);
+    CHECK(stage.nodeId() == "S_02");
+    CHECK(stage.content().dialogue.text == "b");
+    // 快照按历史重演：bg_B 来自 S_02，BGM 同样累积到 bgm_B
+    CHECK(stage.presentation().background_asset_id == "bg_B");
+    CHECK(stage.presentation().node_id == "S_02");
+    CHECK(stage.presentation().bgm_active);
+    CHECK(stage.presentation().bgm_asset_id == "bgm_B");
+    CHECK(stage.error().empty());
+
+    // attach 与恢复全程零 SE / BGM 回调；恢复后的 cue 也保持静默
+    CHECK(plays.ids.empty());
+    CHECK(bgm.events.empty());
+    stage.revealChars(999);
+    stage.advanceTime(10000);
+    CHECK(plays.ids.empty());
+    CHECK(bgm.events.empty());
+}
