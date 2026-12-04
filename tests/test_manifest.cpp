@@ -87,3 +87,30 @@ TEST(manifest_without_assets_still_loads) {
     CHECK(LoadManifest(kRequiredFields, manifest, error) == ManifestStatus::Ok);
     CHECK(manifest.assets.empty());
 }
+
+TEST(manifest_credits_parse_and_ignore_bad_entries) {
+    const char *raw = R"json({
+  "format_version": 1,
+  "title": "fixture",
+  "entry": "script/story.graph.json",
+  "credits": [
+    { "role": "编剧", "name": "甲" },
+    { "role": 1, "name": "乙" },
+    { "role": "美术" }
+  ]
+})json";
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(raw, manifest, error) == ManifestStatus::Ok);
+    CHECK(manifest.credits.size() == 1);
+    CHECK(manifest.credits[0].role == "编剧");
+    CHECK(manifest.credits[0].name == "甲");
+}
+
+TEST(manifest_without_credits_defaults_empty) {
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(kRequiredFields, manifest, error) == ManifestStatus::Ok);
+    CHECK(manifest.credits.empty());
+    CHECK(manifest.format_version == 1);
+}
