@@ -267,6 +267,7 @@ void VnView::syncNodeVisuals(bool force) {
     const presentation::FadeKind kind = presentation::parseFadeKind(transition.type);
     if (kind == presentation::FadeKind::None) {
         // 未知类型瞬切：保持 reset 状态，alpha 明确为 255
+        printf("VNView: unknown background transition type: %s\n", transition.type.c_str());
         mFade.reset();
         return;
     }
