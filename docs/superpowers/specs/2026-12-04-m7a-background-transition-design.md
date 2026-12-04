@@ -189,8 +189,10 @@ std::string mBackgroundAssetId;
   `mBackgroundAssetId.clear()`、`mLastVisualNodeId.clear()`，避免重复 load 沿用旧状态），
   再走既有打字机基线与 `revealAllText()`，最后调用 `syncNodeVisuals(true)`。
 - `update()`：`mStage.advanceTime(scaled)` 之后、终态/取消/选项早退之前调用
-  `syncNodeVisuals(false)`；再在**所有 `handle()` 分支之后**（打字机换页检测附近）调用一次
-  `syncNodeVisuals(false)`；随后 `mFade.advance(ms)`（原始毫秒）。两次调用幂等。
+  `syncNodeVisuals(false)`，**紧接着** `mFade.advance(ms)`（原始毫秒），保证选项/终态画面里
+  过渡仍继续；再在**所有 `handle()` 分支之后**（打字机换页检测附近）调用一次
+  `syncNodeVisuals(false)`，仅用于同帧换节点立刻起过渡。本帧只推进一次时钟，
+  不得在第二次同步后再 `advance`。两次同步幂等。
 - 新增 `bool onAfterRestore(const StepResult &step)`：先 `mStage.onAfterRestore(step)`，
   失败直接返回 false；成功后 `mFade.reset()` → `mFadeFromAssetId.clear()` →
   对齐 `mBackgroundAssetId = mStage.presentation().background_asset_id` →
