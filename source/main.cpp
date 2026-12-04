@@ -323,6 +323,33 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
     bool returned_to_title = false;
     if (ready) {
         backend.log("G5 RUNNING");
+        // 一次性启动诊断：把首节点的演出资源解析结果写进 game_dev.log，
+        // 真机上区分「内容没解析 / assetId 没注册 / 路径错 / 文件读不到」。
+        {
+            const presentation::ContentView &cv = view.stage().content();
+            const presentation::StagePresentation &sp = view.stage().presentation();
+            backend.log((std::string("D1 node=") + view.stage().nodeId() +
+                         " bg_present=" + (cv.scene.background.present ? "1" : "0") +
+                         " bg_asset=" + cv.scene.background.asset_id +
+                         " bg_snapshot=" + sp.background_asset_id).c_str());
+            backend.log((std::string("D1 bgm_present=") +
+                         (cv.audio.bgm.present ? "1" : "0") +
+                         " bgm_asset=" + cv.audio.bgm.asset_id +
+                         " bgm_active=" + (sp.bgm_active ? "1" : "0")).c_str());
+            backend.log((std::string("D1 voice_present=") +
+                         (cv.audio.voice.present ? "1" : "0") +
+                         " voice_asset=" + cv.audio.voice.asset_id).c_str());
+            const char *probe_ids[] = {"bg_sample", "bgm_sample", "voice_a", "voice_b"};
+            for (size_t i = 0; i < sizeof(probe_ids) / sizeof(probe_ids[0]); ++i) {
+                const std::string path = resolveAssetPath(probe_ids[i], &resolve_ctx);
+                std::string bytes;
+                const bool readable = !path.empty() && provider.read(path, bytes);
+                backend.log((std::string("D2 ") + probe_ids[i] + " -> " +
+                             (path.empty() ? "<unresolved>" : path) +
+                             " readable=" + (readable ? "1" : "0") +
+                             " bytes=" + std::to_string(bytes.size())).c_str());
+            }
+        }
         syncBgmSnapshot(backend, view.stage().presentation(), resolve_ctx);
 
         std::set<std::string> seen_cgs;

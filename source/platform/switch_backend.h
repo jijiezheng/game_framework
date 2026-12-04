@@ -40,6 +40,7 @@ private:
     bool video_ok_;
     bool romfs_ok_;
     bool ttf_ok_;
+    bool img_ok_;
     bool mixer_ok_;
     bool hid_ok_;
     bool log_started_;

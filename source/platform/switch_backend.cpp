@@ -8,6 +8,7 @@
 
 #include <switch.h>
 #include <SDL2/SDL.h>
+#include <SDL2/SDL_image.h>
 #include <SDL2/SDL_mixer.h>
 #include <SDL2/SDL_ttf.h>
 
@@ -191,6 +192,7 @@ SwitchBackend::SwitchBackend()
       video_ok_(false),
       romfs_ok_(false),
       ttf_ok_(false),
+      img_ok_(false),
       mixer_ok_(false),
       hid_ok_(false),
       log_started_(false) {
@@ -247,6 +249,16 @@ bool SwitchBackend::init() {
         return false;
     }
     ttf_ok_ = true;
+
+    // PNG/JPEG 解码器必须显式初始化；缺这一步 IMG_LoadTexture 会静默返回空纹理，
+    // 表现为「文字正常、背景/立绘空白」。失败不致命：交给每帧的负缓存兜底。
+    log("S5 IMG_Init");
+    const int img_flags = IMG_Init(IMG_INIT_PNG | IMG_INIT_JPG);
+    if ((img_flags & (IMG_INIT_PNG | IMG_INIT_JPG)) == 0) {
+        log("S5 IMG_INIT_FAIL");
+    } else {
+        img_ok_ = true;
+    }
 
     // 音频失败不致命：audio() 返回 nullptr，main 静音继续
     log("S6 SDL audio subsystem");
@@ -308,6 +320,10 @@ void SwitchBackend::shutdown() {
     if (ttf_ok_) {
         TTF_Quit();
         ttf_ok_ = false;
+    }
+    if (img_ok_) {
+        IMG_Quit();
+        img_ok_ = false;
     }
     if (romfs_ok_) {
         romfsExit();
