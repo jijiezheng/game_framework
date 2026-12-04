@@ -1,0 +1,16 @@
+{
+  "version": "3.1",
+  "entry_node_id": "FIX_01",
+  "global_fallback_target_id": "FIX_END",
+  "declarations": { "flags": [], "vars": {}, "collections": [] },
+  "nodes": [
+    { "id": "FIX_01", "kind": "presentation",
+      "content": { "speaker": "fixture", "dialogue": { "text": "第一行\n第二行" } },
+      "fallback_target_id": "FIX_END" },
+    { "id": "FIX_END", "kind": "terminal", "ending_id": "END_FIXTURE" }
+  ],
+  "edges": [
+    { "id": "e_fix_auto", "source_id": "FIX_01", "target_id": "FIX_END", "mode": "auto" }
+  ],
+  "endings": []
+}

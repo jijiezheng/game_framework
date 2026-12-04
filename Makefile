@@ -40,7 +40,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 TARGET		:=	$(notdir $(CURDIR))
 BUILD		:=	build
 # source/core 是平台无关的 v3.1 核心，必须一起编进来
-SOURCES		:=	source source/core source/manifest source/platform
+SOURCES		:=	source source/core source/manifest source/platform source/gamepack
 DATA		:=	data
 # source 让表现层用 #include "core/xxx.h" 引核心头文件
 INCLUDES	:=	include source
