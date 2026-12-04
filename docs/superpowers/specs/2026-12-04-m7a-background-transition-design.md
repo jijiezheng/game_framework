@@ -81,33 +81,46 @@
   因此首节点声明了过渡会从底色淡入。代价：作者想给「同背景重播淡入」没有入口。
 - B：每次节点声明背景都淡入。代价：连续同背景节点会闪一下，属于体验退化。
 
-### 4.5 首帧检测 — A：独立视觉基线，提前同步，避开 NeedChoice/Ended 早退
+### 4.5 首帧检测 — A：独立视觉基线，两处同步，避开 NeedChoice/Ended 早退
 
-- A（采用）：`VnView` 增加独立的 `mLastVisualNodeId`（与打字机的 `mLastNodeId/mLastPage` 分离），
-  `syncNodeVisuals()` 在 `load()` 里强制调用一次，并在 `update()` 的 `mStage.advanceTime()`
-  之后、所有早退分支之前调用。代价：多一个基线成员，但避免重演 M6 终审的
-  「首节点 NeedChoice/Ended 正文全空」同类 bug。
-- B：复用打字机的 `(node_id,page)` 变化检测。代价：早退分支会让选项/结局节点的过渡永不触发。
+- A（采用）：`VnView` 增加独立的 `mLastVisualNodeId`（与打字机的 `mLastNodeId/mLastPage` 分离）。
+  `syncNodeVisuals(false)` 在 `update()` 中调用**两次**：一次在 `mStage.advanceTime()` 之后、
+  所有早退分支之前（捕捉上一帧已经换节点的情况，选项/结局节点也覆盖）；
+  一次在所有 `handle()` 分支之后（捕捉本帧 Advance 造成的同帧换节点）。
+  `load()` 先清空视觉状态再强制调用 `syncNodeVisuals(true)`。基线相等时第二次调用自然空转。
+  代价：多一个基线成员与一次幂等调用，但避免重演 M6 终审的
+  「首节点 NeedChoice/Ended 正文全空」同类 bug，也不会晚一帧才起过渡。
+- B：复用打字机的 `(node_id,page)` 变化检测，或只在早退前同步一次。代价：前者让选项/结局节点的
+  过渡永不触发，后者让同帧换节点先静态显示一帧再起过渡。
 
-### 4.6 读档抑制 — A：新增 `VnView::onAfterRestore()`，`main` 改调它
+### 4.6 读档抑制 — A：`VnView::onAfterRestore(const StepResult&)` 单入口
 
-- A（采用）：`onAfterRestore()` 做四件事：`mFade.reset()`、把 `mBackgroundAssetId` 对齐到
+- A（采用）：`VnView` 新增 `bool onAfterRestore(const StepResult &step)`，内部**先**调
+  `mStage.onAfterRestore(step)`，成功后依次 `mFade.reset()`、把 `mBackgroundAssetId` 对齐到
   `mStage.presentation().background_asset_id`、把 `mLastVisualNodeId` 对齐当前节点、
-  再调用既有 `revealAllText()`（保持 M6 的 R6 顺序不变）。`main.cpp:320` 的
-  `view.revealAllText()` 改为 `view.onAfterRestore()`。代价：VnView 多一个公开方法，
-  `main` 的恢复路径有一处调用点变化。
-- B：在 `revealAllText()` 内部顺手取消过渡。代价：玩家按 A 全显正文时也会杀掉正在播放的
+  再调用既有 `revealAllText()`。这样「Stage 先切到恢复节点，再全显/抑制过渡」的顺序由方法自身
+  保证，不依赖调用方写对；M6 的 R6 约束不破坏。`main.cpp` 把
+  `ready = view.stage().onAfterRestore(step);` 与 `view.revealAllText();` 合并为
+  `ready = view.onAfterRestore(step);`，失败文案仍用 `view.lastError()`。
+  代价：VnView 多一个公开方法，`main` 的恢复路径有两行合并为一行。
+- B：无参 `onAfterRestore()` 依赖 main 先调 Stage 版本。代价：顺序靠约定而非结构保证，
+  后续维护者容易调换两行导致全显落在旧页（M6 终审已踩过同类坑）。
+- C：在 `revealAllText()` 内部顺手取消过渡。代价：玩家按 A 全显正文时也会杀掉正在播放的
   过渡，两个不相关行为被耦合。
 
-### 4.7 绘制与时钟 — A：双纹理 alpha，raw ms 推进，存档菜单自然冻结
+### 4.7 绘制与时钟 — A：双纹理 alpha + 显式 blend，raw ms 推进，存档菜单自然冻结
 
 - A（采用）：`render()` 先清底色，再由 `renderBackground()` 在过渡期绘制：
   crossfade 先画 from 纹理 alpha=`255-a`，再画当前纹理 alpha=`a`；fade 只画当前纹理
-  alpha=`a`。alpha 线性、`long long` 中间计算，钳制 0..255；绘制前后用
-  `SDL_SetTextureAlphaMod` 设置并恢复 255。from/to 都复用既有 `textureForAsset()`
+  alpha=`a`。alpha 线性、`long long` 中间计算，钳制 0..255。
+  **关键**：`assets.cpp:5` 的 `IMG_LoadTexture` 不设 blend，纹理默认是 `SDL_BLENDMODE_NONE`，
+  只改 alpha mod 不会混合。过渡层必须显式 `SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND)`，
+  绘制后恢复该纹理原有的 blend mode 与 alpha mod（用 `SDL_GetTextureBlendMode` /
+  `SDL_GetTextureAlphaMod` 保存，不必假定 255）。from/to 都复用既有 `textureForAsset()`
   缓存与负缓存，加载失败就跳过该层（底色兜底）。保存菜单期间 `VnView::update()` 不被调用，
-  时钟自然冻结。代价：过渡期每帧两次纹理 alpha 设置，开销可忽略。
-- B：用 SDL blend mode 做全屏矩形遮罩。代价：无法表达 crossfade 双图交叉。
+  时钟自然冻结。代价：过渡期每帧两次 blend/alpha 设置与恢复，开销可忽略。
+- B：在 `loadTexture()` 里全局设 `SDL_BLENDMODE_BLEND`。代价：改变所有静态图的既有绘制语义，
+  且立绘 dimmed 复用同一纹理，容易互相污染。
 
 ## 5. 详细设计
 
@@ -119,6 +132,13 @@ namespace presentation {
 enum class FadeKind { None, FadeIn, CrossFade };
 inline FadeKind parseFadeKind(const std::string &type);
 // "crossfade" -> CrossFade；"fade" / "fadein" -> FadeIn；其它 -> None
+
+// 触发决策也放纯函数，host 可测；与类型/时长无关（None/<=0 由 begin 内部消化）
+inline bool shouldStartFade(const std::string &prev_asset,
+                            const std::string &next_asset,
+                            bool transition_present) {
+    return transition_present && next_asset != prev_asset;
+}
 
 class BackgroundFade {
 public:
@@ -159,25 +179,32 @@ std::string mBackgroundAssetId;
 2. 更新 `mLastVisualNodeId = node`。
 3. `content().scene.background.present == false` → 返回（保持当前背景，不触发）。
 4. `next = asset_id`；`prev = mBackgroundAssetId`；立即把 `mBackgroundAssetId = next`。
-5. `next == prev` 或 `transition.present == false` → `mFade.reset()`，返回。
+5. `shouldStartFade(prev, next, transition.present) == false` → `mFade.reset()`，返回。
 6. `kind = parseFadeKind(transition.type)`；`mFadeFromAssetId = prev`；
    `mFade.begin(kind, transition.duration_ms)`（None/<=0 时内部自然不激活）。
 
 调用点：
 
-- `load()`：在既有打字机基线与 `revealAllText()` 之后调用 `syncNodeVisuals(true)`。
+- `load()`：成功装载后先清空视觉状态（`mFade.reset()`、`mFadeFromAssetId.clear()`、
+  `mBackgroundAssetId.clear()`、`mLastVisualNodeId.clear()`，避免重复 load 沿用旧状态），
+  再走既有打字机基线与 `revealAllText()`，最后调用 `syncNodeVisuals(true)`。
 - `update()`：`mStage.advanceTime(scaled)` 之后、终态/取消/选项早退之前调用
-  `syncNodeVisuals(false)`，随后 `mFade.advance(ms)`（原始毫秒）。
-- 新增 `void onAfterRestore()`：`mFade.reset()` → 对齐 `mBackgroundAssetId` /
-  `mLastVisualNodeId` → `revealAllText()`。
+  `syncNodeVisuals(false)`；再在**所有 `handle()` 分支之后**（打字机换页检测附近）调用一次
+  `syncNodeVisuals(false)`；随后 `mFade.advance(ms)`（原始毫秒）。两次调用幂等。
+- 新增 `bool onAfterRestore(const StepResult &step)`：先 `mStage.onAfterRestore(step)`，
+  失败直接返回 false；成功后 `mFade.reset()` → `mFadeFromAssetId.clear()` →
+  对齐 `mBackgroundAssetId = mStage.presentation().background_asset_id` →
+  对齐 `mLastVisualNodeId = mStage.nodeId()` → `revealAllText()` → 返回 true。
 
 `renderBackground()` 按 §4.7 绘制；不改 `render()` 的清底色与其它绘制顺序。
+blend/alpha 保存与恢复写成小 helper（如 `drawWithAlpha(tex, alpha)`），避免两处复制粘贴。
 
 ### 5.3 main 恢复路径（`source/main.cpp`）
 
-`main.cpp:320` 附近：`view.revealAllText();` → `view.onAfterRestore();`，
-注释同步说明「恢复后全显文本 + 抑制背景过渡」。其余恢复顺序
-`attach → LoadSlotSave → StepUntilSuspendOrEnd → onAfterRestore` 不变。
+`main.cpp:312` 附近：`ready = view.stage().onAfterRestore(step);` 与后面的
+`view.revealAllText();` 合并为 `ready = view.onAfterRestore(step);`；失败文案仍取
+`view.lastError()`。注释同步说明「Step 之后由 VnView 统一完成 Stage 恢复、全显与过渡抑制」。
+其余恢复顺序 `attach → LoadSlotSave → StepUntilSuspendOrEnd → VnView::onAfterRestore` 不变。
 
 ### 5.4 文档与样例
 
@@ -189,20 +216,24 @@ std::string mBackgroundAssetId;
 
 ## 6. 验证计划
 
-### 6.1 Host 单测（`tests/build/core_tests.exe`，206 → 214）
+### 6.1 Host 单测（`tests/build/core_tests.exe`，206 → 216）
 
-新增 `tests/test_background_fade.cpp`（由 `test_main.cpp` 直接 `#include`，无 helper 依赖），8 例：
+新增 `tests/test_background_fade.cpp`（由 `test_main.cpp` 直接 `#include`，无 helper 依赖），10 例：
 
 1. `fade_kind_crossfade_and_fadein_parse`
 2. `fade_kind_unknown_and_empty_are_none`
-3. `fade_zero_duration_is_instant`
-4. `fade_alpha_advances_linearly`（400ms / 200ms → 127）
-5. `fade_negative_and_excess_ms_clamp`
-6. `fade_advance_is_raw_ms`（两次 100 == 一次 200）
-7. `fade_reset_cancels`
-8. `fade_begin_restarts_elapsed`
+3. `fade_should_start_only_on_changed_asset_with_transition`（同 assetId / 无 transition 不触发）
+4. `fade_should_start_on_empty_prev`（首节点从空 assetId 淡入）
+5. `fade_zero_duration_is_instant`
+6. `fade_alpha_advances_linearly`（400ms / 200ms → 127）
+7. `fade_negative_and_excess_ms_clamp`
+8. `fade_advance_is_raw_ms`（两次 100 == 一次 200）
+9. `fade_reset_cancels`
+10. `fade_begin_restarts_elapsed`
 
 回归：既有 206 例全绿，尤其 `vnview_injected_callbacks_shape` 与恢复相关 Stage 用例。
+SDL 侧的 blend/alpha 与触发接线无法 host 验证：靠 VnView 签名/调用点 grep + Switch 编译 +
+§6.3 真机清单兜底；实施者须在报告中如实列出未能验证的部分。
 
 ### 6.2 Switch 构建
 
@@ -226,6 +257,7 @@ video / `title_card` / `screen_effects` / 立绘 motion / 桌面与 Web 后端�
 2. 状态放 header-only 纯逻辑，transition 留 `content()` — 代价：快照不暴露过渡。
 3. 支持 crossfade / fade(fadein)，未知瞬切，原始毫秒 — 代价：拼错类型只瞬切。
 4. 仅在节点切换且 assetId 变化时触发，首节点从底色淡入 — 代价：同背景无法重播淡入。
-5. 独立 `mLastVisualNodeId`，提前同步避开早退 — 代价：多一个基线成员。
-6. 新增 `VnView::onAfterRestore()` 并改 main 调用点 — 代价：一个公开方法 + 一处调用变化。
-7. 双纹理 alpha，raw ms 推进，存档菜单冻结 — 代价：过渡期每帧两次 alpha 设置。
+5. 独立 `mLastVisualNodeId`，早退前后两次同步 — 代价：多一个基线成员与一次幂等调用。
+6. `VnView::onAfterRestore(step)` 单入口内含 Stage 恢复、全显与过渡抑制 — 代价：一个公开方法 + 一处调用合并。
+7. 双纹理 alpha + 显式 blend/恢复，raw ms 推进，存档菜单冻结 — 代价：过渡期每帧两次 blend/alpha 设置与恢复。
+8. 触发决策纯函数化并补 2 个 host 用例 — 代价：测试数 206→216 而非 214。
