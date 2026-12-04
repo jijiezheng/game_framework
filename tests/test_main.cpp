@@ -8,6 +8,8 @@
 #include "test_sample_pack.cpp"
 // 平台层文件 SaveBackend 单测同样并入本翻译单元
 #include "test_file_save_backend.cpp"
+// 平台无关 Shell 状态机单测同样并入本翻译单元
+#include "test_shell.cpp"
 #include <algorithm>
 #include <string>
 
