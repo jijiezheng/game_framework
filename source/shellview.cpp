@@ -53,6 +53,28 @@ ShellViewRenderer::ShellViewRenderer(void *ren, void *font)
       mFont(static_cast<TTF_Font *>(font)) {
 }
 
+void renderFatalScreen(void *ren, void *font, const std::string &message) {
+    SDL_Renderer *renderer = static_cast<SDL_Renderer *>(ren);
+    TTF_Font *ttf_font = static_cast<TTF_Font *>(font);
+
+    SDL_SetRenderDrawColor(renderer, 20, 10, 10, 255);
+    SDL_RenderClear(renderer);
+    // 无字体时只画纯色；wrapText / drawText 都需要有效 TTF_Font
+    if (ttf_font == nullptr) {
+        return;
+    }
+
+    const std::vector<std::string> lines = wrapText(ttf_font, message, 1140);
+    int y = 200;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        drawText(renderer, ttf_font, lines[i].c_str(), 70, y,
+                 SDL_Color{255, 140, 140, 255});
+        y += 44;
+    }
+    drawText(renderer, ttf_font, "按 + 退出", 70, y + 44,
+             SDL_Color{180, 180, 200, 255});
+}
+
 void ShellViewRenderer::render(const shell::ShellView &view) {
     SDL_SetRenderDrawColor(mRen, 18, 22, 34, 255);
     SDL_RenderClear(mRen);

@@ -1,9 +1,10 @@
-// main.cpp —— M4 Shell 入口：平台初始化 + 壳层循环 + 游戏循环
+// main.cpp —— M5 Switch 入口：平台后端编排 + 壳层循环 + 游戏循环
 //
 // 分层：core / presentation / shell 零平台头；本文件只做平台组装与输入映射。
-// 壳层用 ShellViewRenderer 画菜单，游戏用 VnView / Stage 画剧情；两者共用字体与 renderer。
-#include <SDL2/SDL.h>
-#include <switch.h>
+// 平台资源、输入、时间、日志、音频与字体句柄所有权全部属于 PlatformBackend；
+// 这里只持有不透明 void* 句柄并把 platform::InputMask 发给 Shell / VnView。
+#include "platform/platform_backend.h"
+#include "platform/switch_backend.h"
 
 #include <cstdio>
 #include <map>
@@ -12,7 +13,6 @@
 #include <string>
 #include <vector>
 
-#include "assets.h"
 #include "core/machine.h"
 #include "gamepack/game_pack.h"
 #include "manifest/manifest.h"
@@ -21,70 +21,30 @@
 #include "shell/pack_index.h"
 #include "shell/shell.h"
 #include "shellview.h"
-#include "textutil.h"
 #include "vnview.h"
 
 namespace {
 
-constexpr int kScreenW = 1280;
-constexpr int kScreenH = 720;
 constexpr int kFontSize = 30;
 
 const char *const kContainerRoot = "romfs:/";
 const char *const kPackIndexRel = "packs/index.json";
 // 单文件 JSON 存储：设置无前缀，游戏数据按 packs/<pack_id>/ 前缀隔离
-const char *const kSaveFilePath = "sdmc:/game_dev_save.json";
+const char *const kProbeFilePath = "sdmc:/game_dev_write_probe.tmp";
 
-bool initVideo(SDL_Window **win, SDL_Renderer **ren) {
-    logStep("V1 SDL_Init video");
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
-        logStep("V1 SDL_INIT_FAIL");
-        return false;
-    }
-    *win = SDL_CreateWindow("galgame", 0, 0, kScreenW, kScreenH, 0);
-    if (*win == nullptr) {
-        logStep("V2 WINDOW_FAIL");
-        return false;
-    }
-    *ren = SDL_CreateRenderer(*win, -1, SDL_RENDERER_SOFTWARE);
-    if (*ren == nullptr) {
-        *ren = SDL_CreateRenderer(*win, -1, SDL_RENDERER_ACCELERATED);
-    }
-    if (*ren == nullptr) {
-        logStep("V3 RENDERER_FAIL");
-        return false;
-    }
-    logStep("V4 VIDEO_OK");
-    return true;
-}
-
-// 启动失败时把原因画在屏幕上；无字体（回退链全空）时只画纯色并写日志
-void renderFatal(SDL_Renderer *ren, TTF_Font *font, const std::string &message) {
-    SDL_SetRenderDrawColor(ren, 20, 10, 10, 255);
-    SDL_RenderClear(ren);
-    if (font != nullptr) {
-        const std::vector<std::string> lines = wrapText(font, message, 1140);
-        int y = 200;
-        for (size_t i = 0; i < lines.size(); ++i) {
-            drawText(ren, font, lines[i].c_str(), 70, y, SDL_Color{255, 140, 140, 255});
-            y += 44;
-        }
-        drawText(ren, font, "按 + 退出", 70, y + 44, SDL_Color{180, 180, 200, 255});
-    }
-    SDL_RenderPresent(ren);
-}
-
-void runFatal(SDL_Renderer *ren, TTF_Font *font, PadState *pad,
+// 启动失败时把原因画在屏幕上；无字体时由适配层只画纯色并写日志
+void runFatal(platform::PlatformBackend &backend, void *renderer, void *font,
               const std::string &message) {
-    logStep("FATAL");
-    logStep(message.c_str());
-    while (appletMainLoop()) {
-        padUpdate(pad);
-        const u64 down = padGetButtonsDown(pad);
-        if (down & (HidNpadButton_Plus | HidNpadButton_A | HidNpadButton_B)) {
+    backend.log("FATAL");
+    backend.log(message.c_str());
+    while (backend.running()) {
+        const platform::InputMask down = backend.pollInput();
+        if (down & (platform::kInputPlus | platform::kInputConfirm |
+                    platform::kInputCancel)) {
             break;
         }
-        renderFatal(ren, font, message);
+        renderFatalScreen(renderer, font, message);
+        backend.present();
     }
 }
 
@@ -124,13 +84,12 @@ private:
 
 // FileSaveBackend 构造不做 IO；用临时文件探测可写性，避免留下空存档被当成损坏
 bool storageWritable() {
-    const char *probe_path = "sdmc:/game_dev_write_probe.tmp";
-    FILE *file = std::fopen(probe_path, "wb");
+    FILE *file = std::fopen(kProbeFilePath, "wb");
     if (file == nullptr) {
         return false;
     }
     std::fclose(file);
-    std::remove(probe_path);
+    std::remove(kProbeFilePath);
     return true;
 }
 
@@ -144,33 +103,38 @@ void applyWarning(shell::Shell &shell, const std::string &warning) {
     }
 }
 
-std::unique_ptr<SaveBackend> makeGameBackend(const std::string &root, bool storage_ok,
+std::unique_ptr<SaveBackend> makeGameBackend(const std::string &save_path,
+                                             const std::string &root,
+                                             bool storage_ok,
+                                             platform::PlatformBackend &backend,
                                              std::string &warning) {
     if (!storage_ok) {
         return std::unique_ptr<SaveBackend>(new MemorySaveBackend());
     }
     const std::string prefix = "packs/" + shell::PackIdFromRoot(root) + "/";
-    std::unique_ptr<SaveBackend> backend(new FileSaveBackend(kSaveFilePath, prefix));
+    std::unique_ptr<SaveBackend> backend_ptr(new FileSaveBackend(save_path, prefix));
     GlobalState probe;
-    const Status status = LoadGlobalState(*backend, probe);
+    const Status status = LoadGlobalState(*backend_ptr, probe);
     if (status != Status::Ok && status != Status::NodeNotFound) {
         warning = "存档文件损坏，本次以临时存档运行";
-        logStep(warning.c_str());
+        backend.log(warning.c_str());
         return std::unique_ptr<SaveBackend>(new MemorySaveBackend());
     }
-    return backend;
+    return backend_ptr;
 }
 
 // 切包/首次进入 Title 时重绑该包的全局状态与槽位占用
-void bindPack(shell::Shell &shell, const GamePack &pack, bool storage_ok,
+void bindPack(shell::Shell &shell, const GamePack &pack,
+              const std::string &save_path, bool storage_ok,
+              platform::PlatformBackend &backend,
               std::unique_ptr<SaveBackend> &game_backend, GlobalState &global,
               std::string &warning) {
-    game_backend = makeGameBackend(pack.root, storage_ok, warning);
+    game_backend = makeGameBackend(save_path, pack.root, storage_ok, backend, warning);
     global = GlobalState();
     const Status status = LoadGlobalState(*game_backend, global);
     if (status != Status::Ok && status != Status::NodeNotFound) {
         warning = "鉴赏数据读取失败，本次从空记录开始";
-        logStep(warning.c_str());
+        backend.log(warning.c_str());
     }
     shell.setGlobalState(global);
 
@@ -179,7 +143,7 @@ void bindPack(shell::Shell &shell, const GamePack &pack, bool storage_ok,
         bool value = false;
         if (game_backend->Exists("slot_" + std::to_string(i), value) != Status::Ok) {
             warning = "槽位状态读取失败，读取页显示为空";
-            logStep(warning.c_str());
+            backend.log(warning.c_str());
         }
         occupied[i] = value;
     }
@@ -212,6 +176,56 @@ std::string resolveAssetPath(const std::string &asset_id, void *context) {
     return JoinPath(ctx->root, relative);
 }
 
+// Stage 注入回调的无捕获上下文；生命周期限于一次 runGame
+struct AudioCallbackContext {
+    platform::PlatformBackend *backend;
+    const GamePack *pack;
+    AssetResolveContext *resolve_context;
+};
+
+// cue 的 volume 是 0..1 倍率，原样交给 AudioSink；全局音量由 setVolumes 单独设置
+void playSeCallback(const std::string &asset_id, double volume, void *context) {
+    const AudioCallbackContext *ctx = static_cast<const AudioCallbackContext *>(context);
+    if (ctx == nullptr || ctx->backend == nullptr || ctx->backend->audio() == nullptr) {
+        return; // 音频初始化失败时静音继续
+    }
+    const std::string path = resolveAssetPath(asset_id, ctx->resolve_context);
+    ctx->backend->audio()->playSe(path, volume);
+}
+
+void playBgmCallback(const std::string &asset_id, bool play, int fade_ms,
+                     bool loop, void *context) {
+    const AudioCallbackContext *ctx = static_cast<const AudioCallbackContext *>(context);
+    if (ctx == nullptr || ctx->backend == nullptr || ctx->backend->audio() == nullptr) {
+        return;
+    }
+    const std::string path = resolveAssetPath(asset_id, ctx->resolve_context);
+    ctx->backend->audio()->playBgm(path, play, fade_ms, loop);
+}
+
+void stopBgm(platform::PlatformBackend &backend) {
+    platform::AudioSink *audio = backend.audio();
+    if (audio != nullptr) {
+        audio->playBgm("", false, 0, false);
+    }
+}
+
+// 进入游戏后按 Stage 快照强制同步一次；恢复路径不带音频事件，也靠这里续播
+void syncBgmSnapshot(platform::PlatformBackend &backend,
+                     const presentation::StagePresentation &snapshot,
+                     AssetResolveContext &resolve_context) {
+    platform::AudioSink *audio = backend.audio();
+    if (audio == nullptr) {
+        return;
+    }
+    if (snapshot.bgm_active) {
+        const std::string path = resolveAssetPath(snapshot.bgm_asset_id, &resolve_context);
+        audio->playBgm(path, true, 0, snapshot.bgm_loop);
+    } else {
+        audio->playBgm("", false, 0, false);
+    }
+}
+
 // 每步累积：CG 取当前演出与 content 的解锁列表，已读节点取入口 + 历史目标
 void collectProgress(const Graph &graph, presentation::Stage &stage,
                      std::set<std::string> &seen_cgs,
@@ -238,87 +252,111 @@ void collectProgress(const Graph &graph, presentation::Stage &stage,
 }
 
 // 返回 true 表示正常回到标题；false 表示失败，fatal_message 由 main 画 Fatal
-bool runGame(SDL_Renderer *ren, TTF_Font *font, PadState *pad,
+bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
              const IResourceProvider &provider, const GamePack &pack, int slot,
-             SaveBackend &game_backend, GlobalState &global, std::string &warning,
+             SaveBackend &settings_backend, SaveBackend &game_backend,
+             GlobalState &global, std::string &warning,
              std::string &fatal_message) {
-    // 声明顺序保证析构顺序：view -> graph -> resolve_ctx，纹理先于 renderer / font
+    // 声明顺序保证析构顺序：view -> graph -> audio_ctx -> resolve_ctx，
+    // 纹理随 view 一起先于 renderer / font 释放（后两者由 backend 持有）
     AssetResolveContext resolve_ctx(pack, pack.root);
+    AudioCallbackContext audio_ctx = {&backend, &pack, &resolve_ctx};
     Graph graph;
-    VnView view(ren, font, resolveAssetPath, &resolve_ctx);
-
-    std::string err;
-    if (!LoadGraphFromPack(pack, provider, graph, err)) {
-        fatal_message = err;
-        return false;
+    const shell::ShellSettings settings = shell::detail::LoadSettings(settings_backend);
+    const presentation::ReadingSettings reading_settings(settings.text_speed,
+                                                          settings.auto_advance);
+    VnView view(renderer, font, resolveAssetPath, &resolve_ctx,
+                playSeCallback, &audio_ctx, playBgmCallback, &audio_ctx,
+                reading_settings);
+    platform::AudioSink *audio = backend.audio();
+    if (audio != nullptr) {
+        audio->setVolumes(settings.bgm_volume, settings.se_volume);
     }
 
     bool ready = false;
-    if (slot < 0) {
+    std::string err;
+    if (!LoadGraphFromPack(pack, provider, graph, err)) {
+        fatal_message = err;
+    } else if (slot < 0) {
         ready = view.load(graph);
         err = view.lastError();
+        if (!ready) {
+            fatal_message = err.empty() ? "剧本加载失败" : err;
+        }
     } else {
+        // 恢复路径：Graph 先 attach，LoadSlotSave → Step → onAfterRestore，不能先 load
         view.stage().attach(graph);
         Session &session = view.stage().session();
         const Status status = LoadSlotSave(game_backend, slot, session);
         if (status != Status::Ok) {
             err = "读取存档失败（状态 " + std::to_string(static_cast<int>(status)) + "）";
+            fatal_message = err;
         } else {
             const StepResult step = StepUntilSuspendOrEnd(session);
             if (step.kind == StepResult::Kind::Error) {
                 err = "恢复后推进失败（状态 " +
                       std::to_string(static_cast<int>(step.status)) + "）";
+                fatal_message = err;
             } else {
                 ready = view.stage().onAfterRestore(step);
+                if (!ready) {
+                    fatal_message = view.stage().error().empty()
+                                        ? "恢复后重建演出失败"
+                                        : view.stage().error();
+                }
             }
         }
     }
-    if (!ready) {
-        fatal_message = err.empty() ? "剧本加载失败" : err;
-        return false;
-    }
 
-    logStep("G5 RUNNING");
-    std::set<std::string> seen_cgs;
-    std::set<std::string> read_nodes;
-    collectProgress(graph, view.stage(), seen_cgs, read_nodes);
+    bool returned_to_title = false;
+    if (ready) {
+        backend.log("G5 RUNNING");
+        syncBgmSnapshot(backend, view.stage().presentation(), resolve_ctx);
 
-    Uint32 last_ticks = SDL_GetTicks();
-    while (appletMainLoop()) {
-        padUpdate(pad);
-        const Uint32 now_ticks = SDL_GetTicks();
-        float dt = static_cast<float>(now_ticks - last_ticks) / 1000.0f;
-        last_ticks = now_ticks;
-        if (dt > 0.1f) {
-            dt = 0.1f;
-        }
-
-        const u64 down = padGetButtonsDown(pad);
-        if (down & HidNpadButton_Plus) {
-            // 游戏中 + 返回标题（提交当前进度，但不记结局）
-            break;
-        }
-
-        view.update(pad, dt);
+        std::set<std::string> seen_cgs;
+        std::set<std::string> read_nodes;
         collectProgress(graph, view.stage(), seen_cgs, read_nodes);
-        if (view.isFinished()) {
-            break;
+
+        unsigned last_ticks = backend.nowMs();
+        while (backend.running()) {
+            const platform::InputMask down = backend.pollInput(); // 每帧只采一次
+            const unsigned now_ticks = backend.nowMs();
+            float dt = static_cast<float>(now_ticks - last_ticks) / 1000.0f;
+            last_ticks = now_ticks;
+            if (dt > 0.1f) {
+                dt = 0.1f;
+            }
+
+            if (down & platform::kInputPlus) {
+                // 游戏中 + 返回标题（提交当前进度，但不记结局）
+                break;
+            }
+
+            view.update(down, dt);
+            collectProgress(graph, view.stage(), seen_cgs, read_nodes);
+            if (view.isFinished()) {
+                break;
+            }
+            view.render();
+            backend.present();
         }
-        view.render();
-        SDL_RenderPresent(ren);
+
+        std::string ending_id;
+        if (view.stage().kind() == StepResult::Kind::Ended) {
+            ending_id = view.stage().endingId();
+        }
+        const Status status = CommitEndingToGlobal(game_backend, global, ending_id,
+                                                   seen_cgs, read_nodes);
+        if (status != Status::Ok) {
+            warning = "进度落盘失败，本次记录仅保留在内存中";
+            backend.log(warning.c_str());
+        }
+        returned_to_title = true;
     }
 
-    std::string ending_id;
-    if (view.stage().kind() == StepResult::Kind::Ended) {
-        ending_id = view.stage().endingId();
-    }
-    const Status status = CommitEndingToGlobal(game_backend, global, ending_id,
-                                               seen_cgs, read_nodes);
-    if (status != Status::Ok) {
-        warning = "进度落盘失败，本次记录仅保留在内存中";
-        logStep(warning.c_str());
-    }
-    return true;
+    // Plus / Ended / Error / Dismiss / 加载失败：所有退出路径统一清场
+    stopBgm(backend);
+    return returned_to_title;
 }
 
 } // namespace
@@ -326,27 +364,15 @@ bool runGame(SDL_Renderer *ren, TTF_Font *font, PadState *pad,
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
-    logStep("G1 start");
+    SwitchBackend backend;
+    backend.log("G1 start");
 
-    SDL_Window *win = nullptr;
-    SDL_Renderer *ren = nullptr;
-    if (!initVideo(&win, &ren)) {
+    if (!backend.init()) {
+        backend.log("G2 BACKEND_INIT_FAIL");
         return 1;
     }
-
-    // 固件 20.x 必须先声明支持的手柄类型，否则所有按键都读成 0
-    hidInitialize();
-    hidSetSupportedNpadStyleSet(0x1FF);
-    PadState pad;
-    padInitializeDefault(&pad);
-
-    if (!assetsInit()) {
-        logStep("G2 ASSETS_FAIL");
-        SDL_DestroyRenderer(ren);
-        SDL_DestroyWindow(win);
-        SDL_Quit();
-        return 1;
-    }
+    const std::string save_path = backend.saveFilePath();
+    void *renderer = backend.rendererHandle();
 
     FilesystemResourceProvider provider;
     bool startup_failed = false;
@@ -362,7 +388,7 @@ int main(int argc, char **argv) {
         index_present = true;
         std::string raw;
         std::string index_error;
-        if (!provider.read(index_path, raw) ||
+        if (!backend.readFile(index_path, raw) ||
             !shell::LoadPackIndex(raw, index, index_error)) {
             startup_failed = true;
             fatal_message = index_error.empty() ? "包索引读取失败" : index_error;
@@ -413,24 +439,24 @@ int main(int argc, char **argv) {
                                                                       packs[0].manifest.font);
     const std::string chosen_font = shell::ChooseShellFont(index, pack_fonts,
                                                            single_root_font);
-    TTF_Font *font = nullptr;
+    void *font_handle = nullptr;
     if (!chosen_font.empty()) {
         const std::string font_path = resolveContainerPath(chosen_font);
-        font = loadFont(font_path.c_str(), kFontSize);
-        if (font == nullptr) {
-            logStep("G3 FONT_FAIL: shell textless; game entry blocked");
+        font_handle = backend.loadFont(font_path, kFontSize);
+        if (font_handle == nullptr) {
+            backend.log("G3 FONT_FAIL: shell textless; game entry blocked");
         }
     } else {
-        logStep("G3 NO_FONT: shell draws solid color; game entry blocked");
+        backend.log("G3 NO_FONT: shell draws solid color; game entry blocked");
     }
 
     const bool storage_ok = storageWritable();
     std::string warning;
     if (!storage_ok) {
         warning = "存档目录不可写，本次以临时存档运行";
-        logStep(warning.c_str());
+        backend.log(warning.c_str());
     }
-    FileSaveBackend settings_file(kSaveFilePath, "");
+    FileSaveBackend settings_file(save_path, "");
     MemorySaveBackend settings_memory;
     SaveBackend *settings_backend = storage_ok
                                         ? static_cast<SaveBackend *>(&settings_file)
@@ -445,20 +471,20 @@ int main(int argc, char **argv) {
 
     int result = 0;
     if (startup_failed) {
-        runFatal(ren, font, &pad,
+        runFatal(backend, renderer, font_handle,
                  fatal_message.empty() ? "启动失败" : fatal_message);
         result = 1;
     } else {
         // 单包回退时 boot 直接进 Title，需要在这里先绑该包的存档
         if (shell.view().mode == shell::ShellMode::Title && !packs.empty()) {
-            bindPack(shell, packs[0], storage_ok, game_backend, global, warning);
+            bindPack(shell, packs[0], save_path, storage_ok, backend,
+                     game_backend, global, warning);
         }
 
-        ShellViewRenderer shell_renderer(ren, font);
-        while (appletMainLoop()) {
-            padUpdate(&pad);
-            const u64 down = padGetButtonsDown(&pad);
-            if (down & HidNpadButton_Plus) {
+        ShellViewRenderer shell_renderer(renderer, font_handle);
+        while (backend.running()) {
+            const platform::InputMask down = backend.pollInput(); // 每帧只采一次
+            if (down & platform::kInputPlus) {
                 break; // 菜单中 + 退出
             }
 
@@ -467,25 +493,25 @@ int main(int argc, char **argv) {
             shell::ShellInput input = shell::ShellInput::Confirm;
             bool has_input = false;
             if (shell.view().mode == shell::ShellMode::Fatal) {
-                if (down & (HidNpadButton_A | HidNpadButton_B)) {
+                if (down & (platform::kInputConfirm | platform::kInputCancel)) {
                     break;
                 }
-            } else if (down & HidNpadButton_A) {
+            } else if (down & platform::kInputConfirm) {
                 input = shell::ShellInput::Confirm;
                 has_input = true;
-            } else if (down & HidNpadButton_B) {
+            } else if (down & platform::kInputCancel) {
                 input = shell::ShellInput::Cancel;
                 has_input = true;
-            } else if (down & HidNpadButton_Up) {
+            } else if (down & platform::kInputUp) {
                 input = shell::ShellInput::Up;
                 has_input = true;
-            } else if (down & HidNpadButton_Down) {
+            } else if (down & platform::kInputDown) {
                 input = shell::ShellInput::Down;
                 has_input = true;
-            } else if (down & HidNpadButton_Left) {
+            } else if (down & platform::kInputLeft) {
                 input = shell::ShellInput::Left;
                 has_input = true;
-            } else if (down & HidNpadButton_Right) {
+            } else if (down & platform::kInputRight) {
                 input = shell::ShellInput::Right;
                 has_input = true;
             }
@@ -496,8 +522,8 @@ int main(int argc, char **argv) {
                 if (prev_mode == shell::ShellMode::PackSelect &&
                     shell.view().mode == shell::ShellMode::Title &&
                     prev_cursor < packs.size()) {
-                    bindPack(shell, packs[prev_cursor], storage_ok, game_backend,
-                             global, warning);
+                    bindPack(shell, packs[prev_cursor], save_path, storage_ok, backend,
+                             game_backend, global, warning);
                 }
                 if (action.kind == shell::ShellActionKind::Quit) {
                     break;
@@ -505,15 +531,16 @@ int main(int argc, char **argv) {
                 if (action.kind == shell::ShellActionKind::StartGame ||
                     action.kind == shell::ShellActionKind::LoadGame) {
                     const GamePack *pack = findPack(packs, action.pack_root);
-                    if (font == nullptr) {
+                    if (font_handle == nullptr) {
                         // VnView 的测宽 / wrapText 依赖有效字体：无字体不得进入游戏循环
                         fatal_message = "字体不可用，无法进入游戏";
                         fatal = true;
                     } else if (pack == nullptr || !game_backend) {
                         fatal_message = "选中的游戏包不可用";
                         fatal = true;
-                    } else if (!runGame(ren, font, &pad, provider, *pack, action.slot,
-                                        *game_backend, global, warning, fatal_message)) {
+                    } else if (!runGame(backend, renderer, font_handle, provider, *pack,
+                                        action.slot, *settings_backend, *game_backend,
+                                        global, warning, fatal_message)) {
                         fatal = true;
                     } else {
                         shell.setGlobalState(global);
@@ -529,18 +556,12 @@ int main(int argc, char **argv) {
             shell_renderer.render(shell.view());
         }
         if (!fatal_message.empty()) {
-            runFatal(ren, font, &pad, fatal_message);
+            runFatal(backend, renderer, font_handle, fatal_message);
             result = 1;
         }
     }
 
-    // view / graph 已随游戏循环内层作用域析构；这里只回收平台资源
-    if (font != nullptr) {
-        TTF_CloseFont(font);
-    }
-    assetsShutdown();
-    SDL_DestroyRenderer(ren);
-    SDL_DestroyWindow(win);
-    SDL_Quit();
+    // view / graph 已随游戏循环内层作用域析构；字体 / renderer 由 backend 统一释放
+    backend.shutdown();
     return result;
 }
