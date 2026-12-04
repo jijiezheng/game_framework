@@ -1,0 +1,89 @@
+// test_manifest.cpp —— Task 1 manifest 契约解析测试
+#include "test_harness.h"
+#include "manifest/manifest.h"
+
+#include <string>
+
+namespace {
+
+const char *kRequiredFields = R"json({
+  "format_version": 1,
+  "title": "fixture",
+  "entry": "script/story.graph.json"
+})json";
+
+} // namespace
+
+TEST(manifest_parses_required_fields) {
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(kRequiredFields, manifest, error) == ManifestStatus::Ok);
+    CHECK(manifest.title == "fixture");
+    CHECK(manifest.entry == "script/story.graph.json");
+}
+
+TEST(manifest_unsupported_version_returns_error) {
+    const char *raw = R"json({
+  "format_version": 2,
+  "title": "fixture",
+  "entry": "script/story.graph.json"
+})json";
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(raw, manifest, error) == ManifestStatus::UnsupportedVersion);
+    CHECK(!error.empty());
+}
+
+TEST(manifest_missing_entry_returns_error) {
+    const char *raw = R"json({
+  "format_version": 1,
+  "title": "fixture"
+})json";
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(raw, manifest, error) == ManifestStatus::MissingField);
+    CHECK(!error.empty());
+}
+
+TEST(manifest_ignores_unknown_fields) {
+    const char *raw = R"json({
+  "format_version": 1,
+  "title": "fixture",
+  "entry": "script/story.graph.json",
+  "future_field": 123
+})json";
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(raw, manifest, error) == ManifestStatus::Ok);
+}
+
+TEST(manifest_resolves_asset) {
+    const char *raw = R"json({
+  "format_version": 1,
+  "title": "fixture",
+  "entry": "script/story.graph.json",
+  "assets": { "bg_room": "gfx/bg/room.png" }
+})json";
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(raw, manifest, error) == ManifestStatus::Ok);
+    std::string path;
+    CHECK(ResolveAsset(manifest, "bg_room", path));
+    CHECK(path == "gfx/bg/room.png");
+}
+
+TEST(manifest_missing_asset_returns_false) {
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(kRequiredFields, manifest, error) == ManifestStatus::Ok);
+    std::string path = "stale";
+    CHECK(!ResolveAsset(manifest, "not_there", path));
+    CHECK(path.empty());
+}
+
+TEST(manifest_without_assets_still_loads) {
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(kRequiredFields, manifest, error) == ManifestStatus::Ok);
+    CHECK(manifest.assets.empty());
+}
