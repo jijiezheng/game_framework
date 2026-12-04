@@ -61,6 +61,25 @@ void renderFatal(SDL_Renderer *ren, TTF_Font *font, const std::string &message) 
     SDL_RenderPresent(ren);
 }
 
+// 资源解析上下文：生命周期必须覆盖 VnView 的纹理缓存使用期
+struct AssetResolveContext {
+    const GamePack &pack;
+    const std::string &root;
+
+    AssetResolveContext(const GamePack &p, const std::string &r)
+        : pack(p), root(r) {}
+};
+
+// assetId → manifest 相对路径 → 包根目录下的完整路径；未映射时返回空串
+std::string resolveAssetPath(const std::string &asset_id, void *context) {
+    const AssetResolveContext *ctx = static_cast<const AssetResolveContext *>(context);
+    std::string relative;
+    if (!ResolveAsset(ctx->pack.manifest, asset_id, relative) || relative.empty()) {
+        return std::string();
+    }
+    return JoinPath(ctx->root, relative);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -117,8 +136,9 @@ int main(int argc, char **argv) {
     // 图由这里加载并校验，VnView::load 直接消费它，不再重复读文件 / 解析。
     // graph 必须先于 view 声明：局部对象按声明的逆序析构，
     // 这样 view（及其内部 Stage）先销毁，graph 生命周期完整覆盖 view（裸指针契约）。
+    AssetResolveContext resolve_ctx(pack, root);
     Graph graph;
-    VnView view(ren, font);
+    VnView view(ren, font, resolveAssetPath, &resolve_ctx);
     if (!LoadGraphFromPack(pack, provider, graph, err) || !view.load(graph)) {
         // 停在错误画面上，方便实机上看清失败原因
         const std::string message = err.empty() ? view.lastError() : err;

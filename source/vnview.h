@@ -11,14 +11,20 @@
 #include <SDL2/SDL_ttf.h>
 #include <switch.h>
 
+#include <map>
 #include <string>
 
 #include "core/graph.h"
 #include "presentation/stage.h"
 
+// 把 assetId 解析成可直接喂给 loadTexture 的完整路径；未找到时返回空串
+typedef std::string (*ResolveAssetPathFn)(const std::string &asset_id, void *context);
+
 class VnView {
 public:
-    VnView(SDL_Renderer *ren, TTF_Font *font);
+    VnView(SDL_Renderer *ren, TTF_Font *font,
+           ResolveAssetPathFn resolve_asset, void *resolve_context);
+    ~VnView();
 
     // 加载 v3.1 剧本图并推进到第一个挂起点；失败返回 false
     // Graph 必须活得比 VnView 久（Stage 持有指向它的裸指针）
@@ -40,7 +46,11 @@ private:
     SDL_Renderer *mRen;
     TTF_Font *mFont;
     presentation::Stage mStage;
+    ResolveAssetPathFn mResolveAsset;
+    void *mResolveContext;
+    std::map<std::string, SDL_Texture *> mTextures;
 
+    void renderBackground();
     void renderBody();
     void renderChoices();
     void renderHud();
