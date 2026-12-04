@@ -7,10 +7,13 @@
 #include "core/graph.h"
 #include "core/machine.h"
 #include "core/types.h"
+#include "presentation/block_lines.h"
 #include "presentation/content.h"
 #include "presentation/cue.h"
 
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -88,7 +91,26 @@ inline std::size_t Utf8CharBytes(unsigned char lead) {
     return 1;
 }
 
+// 把 context 里的 Number 安全转成行下标：NaN/inf/负数/溢出一律拒绝，
+// 调用方据此回退到 0；避免直接 static_cast 造成未定义行为。
+inline bool NumberToLineIndex(double value, std::size_t &out) {
+    if (!(value >= 0.0) || !std::isfinite(value) ||
+        !(value < static_cast<double>(std::numeric_limits<std::size_t>::max()))) {
+        return false;
+    }
+    out = static_cast<std::size_t>(value);
+    return true;
+}
+
 } // namespace detail
+
+// 行游标在 State.context 中的表现层私有键（字面量只允许出现在本头文件）
+inline const char *LineCursorNodeKey() {
+    return "vn.line_node_id";
+}
+inline const char *LineCursorIndexKey() {
+    return "vn.line_cursor";
+}
 
 class Stage {
 public:
@@ -111,6 +133,7 @@ public:
           mPresentation(),
           mCues(),
           mDisplay(),
+          mLineStarts(),
           mPage(0),
           mPageSize(layout.body_lines),
           mChoiceIndex(0),
@@ -132,6 +155,7 @@ public:
         mContent = ContentView();
         mPresentation = StagePresentation();
         mDisplay.clear();
+        mLineStarts.clear();
         mPage = 0;
         mPageSize = mLayout.body_lines;
         mChoiceIndex = 0;
@@ -165,14 +189,43 @@ public:
         mPresentation = replaySnapshot(*mSession.graph, step.final_state.history);
         // 重演已装配持续字段；再用本节点 content 覆盖一次性事件与 node_id
         accumulateSnapshot(mContent);
-        mCues.configure(mContent.audio.se_list, mPlay, mPlayContext);
-        mCues.markAllTriggeredSilently();
-        mPage = 0;
         mChoiceIndex = 0;
         mPageSize = (mStep.kind == StepResult::Kind::NeedChoice)
                         ? mLayout.choice_body_lines
                         : mLayout.body_lines;
         buildDisplay();
+
+        // 快照里的行游标只在 node_id 绑定匹配时有效；非法数值一律回退到 0
+        std::size_t cursor = 0;
+        std::map<std::string, Value>::const_iterator node =
+            mSession.state.context.find(LineCursorNodeKey());
+        if (node != mSession.state.context.end() &&
+            node->second.type == Value::Type::String &&
+            node->second.str == step.node_id) {
+            std::map<std::string, Value>::const_iterator index =
+                mSession.state.context.find(LineCursorIndexKey());
+            if (index != mSession.state.context.end() &&
+                index->second.type == Value::Type::Number) {
+                std::size_t parsed = 0;
+                if (detail::NumberToLineIndex(index->second.num, parsed)) {
+                    cursor = parsed;
+                }
+            }
+        }
+        cursor = ClampLineCursor(cursor, mLineStarts.size());
+        mPage = LineToPage(mLineStarts, cursor, mPageSize);
+        if (mPage >= pageCount()) {
+            mPage = pageCount() - 1;
+        }
+
+        // 分段静默：节点级 + 已过行（含当前行）静默标记，后续行保持未触发。
+        const std::vector<SeCue> cues = collectCuesForLine();
+        mCues.configure(cues, mPlay, mPlayContext);
+        mCues.setCurrentLine(static_cast<long long>(cursor));
+        mCues.markTriggeredSilentlyBeforeLine(static_cast<long long>(cursor));
+        writeLineCursor(cursor);
+        // 视觉状态必须匹配恢复帧；音频回调在恢复路径始终静默
+        applyLineEvents(static_cast<long long>(cursor), false);
         mFinished = false;
         mError.clear();
         return true;
@@ -203,6 +256,7 @@ public:
             if (input == StageInput::Advance) {
                 if (!onLastPage()) {
                     ++mPage;
+                    syncLineCursorFromPageAndNotify();
                     return true;
                 }
                 mCues.onInstantReveal(false);
@@ -211,6 +265,7 @@ public:
             if (input == StageInput::SkipToEnd) {
                 mCues.onInstantReveal(true);
                 mPage = pageCount() - 1;
+                setLineCursorAndNotify(lineCount() ? lineCount() - 1 : 0);
                 return true;
             }
             return false;
@@ -228,11 +283,13 @@ public:
             if (input == StageInput::SkipToEnd) {
                 mCues.onInstantReveal(true);
                 mPage = pageCount() - 1;
+                setLineCursorAndNotify(lineCount() ? lineCount() - 1 : 0);
                 return true;
             }
             if (input == StageInput::Advance) {
                 if (!onLastPage()) {
                     ++mPage;
+                    syncLineCursorFromPageAndNotify();
                     return true;
                 }
                 if (mChoiceIndex < 0 ||
@@ -274,6 +331,38 @@ public:
         return mDisplay;
     }
 
+    // 本节点逻辑行数（按 \n 断段，保留空段）
+    std::size_t lineCount() const {
+        return mLineStarts.size();
+    }
+
+    // 每段首行在 mDisplay 中的下标；由 buildDisplay() 顺带构建
+    const std::vector<std::size_t> &lineStarts() const {
+        return mLineStarts;
+    }
+
+    // 直接读表现层私有 context 键；node_id 不匹配或数值非法时视为 0，再钳制
+    std::size_t lineCursor() const {
+        std::map<std::string, Value>::const_iterator node =
+            mSession.state.context.find(LineCursorNodeKey());
+        if (node == mSession.state.context.end() ||
+            node->second.type != Value::Type::String ||
+            node->second.str != mStep.node_id) {
+            return 0;
+        }
+        std::size_t cursor = 0;
+        std::map<std::string, Value>::const_iterator index =
+            mSession.state.context.find(LineCursorIndexKey());
+        if (index != mSession.state.context.end() &&
+            index->second.type == Value::Type::Number) {
+            std::size_t parsed = 0;
+            if (detail::NumberToLineIndex(index->second.num, parsed)) {
+                cursor = parsed;
+            }
+        }
+        return ClampLineCursor(cursor, lineCount());
+    }
+
     size_t page() const {
         return mPage;
     }
@@ -308,6 +397,32 @@ public:
     }
 
 private:
+    // 句级事件：进入声明行时播放 voice/bgm 并更新 CG；恢复路径只更新 CG。
+    // 与节点级一致，BGM 只有 play/stop 会发出回调。
+    void applyLineEvents(long long line, bool with_audio) {
+        const std::vector<LineEventView> &events = mContent.dialogue.line_events;
+        for (size_t i = 0; i < events.size(); ++i) {
+            const LineEventView &event = events[i];
+            if (event.line != line) {
+                continue;
+            }
+            if (with_audio && event.bgm_present && mPlayBgm != nullptr) {
+                const BgmSpec &bgm = event.bgm;
+                if (bgm.policy == "play" || bgm.policy == "stop") {
+                    mPlayBgm(bgm.asset_id, bgm.policy == "play", bgm.fade_ms,
+                             bgm.loop, mBgmContext);
+                }
+            }
+            if (with_audio && event.voice_present && mPlayVoice != nullptr) {
+                mPlayVoice(event.voice.asset_id, event.voice.interrupt_previous,
+                           mVoiceContext);
+            }
+            if (event.cg_present) {
+                mPresentation.cg_asset_id = event.cg_asset_id;
+            }
+        }
+    }
+
     // 把本节点 content 汇入快照：持续字段声明即更新、未声明即保持；
     // 一次性字段每节点先清空再按本节点声明填充。
     void accumulateSnapshot(const ContentView &content) {
@@ -407,7 +522,7 @@ private:
         if (voice.present && mPlayVoice != nullptr) {
             mPlayVoice(voice.asset_id, voice.interrupt_previous, mVoiceContext);
         }
-        mCues.configure(mContent.audio.se_list, mPlay, mPlayContext);
+        mCues.configure(collectCuesForLine(), mPlay, mPlayContext);
         mCues.onEnter();
         mPage = 0;
         mChoiceIndex = 0;
@@ -416,53 +531,97 @@ private:
                         ? mLayout.choice_body_lines
                         : mLayout.body_lines;
         buildDisplay();
+        writeLineCursor(0);
+        mCues.onLineEntered(0);
+        applyLineEvents(0, true);
         return true;
     }
 
-    // 按 \n 断段，再按测宽回调把每段切成不超过 text_width 的行
+    // 节点级 cue 在前，句级 cue 按 lineEvents 解析顺序追加；行号已在解析时写入。
+    std::vector<SeCue> collectCuesForLine() const {
+        std::vector<SeCue> out = mContent.audio.se_list;
+        for (size_t i = 0; i < out.size(); ++i) {
+            out[i].line = -1;
+        }
+        for (size_t i = 0; i < mContent.dialogue.line_events.size(); ++i) {
+            const std::vector<SeCue> &line_cues =
+                mContent.dialogue.line_events[i].se_list;
+            out.insert(out.end(), line_cues.begin(), line_cues.end());
+        }
+        return out;
+    }
+
+    // 按 \n 断段，再按测宽回调把每段切成不超过 text_width 的行；
+    // 每段开始时记录其在 mDisplay 中的起始下标，供行↔页映射使用。
     void buildDisplay() {
         mDisplay.clear();
-        const std::string &text = mContent.dialogue.text;
-        std::string line;
-        size_t i = 0;
-        while (i < text.size()) {
-            if (text[i] == '\n') {
-                if (!line.empty()) {
+        mLineStarts.clear();
+        const std::vector<std::string> segments = SplitLines(mContent.dialogue.text);
+        for (size_t s = 0; s < segments.size(); ++s) {
+            mLineStarts.push_back(mDisplay.size());
+            const std::string &text = segments[s];
+            std::string line;
+            size_t i = 0;
+            while (i < text.size()) {
+                const std::size_t step = detail::Utf8CharBytes(
+                    static_cast<unsigned char>(text[i]));
+                const std::string ch = text.substr(i, step);
+                const std::string candidate = line + ch;
+                const int width = (mMeasure != nullptr)
+                                      ? mMeasure(candidate, mMeasureContext)
+                                      : static_cast<int>(candidate.size());
+                if (!line.empty() && width > mLayout.text_width) {
                     mDisplay.push_back(line);
-                    line.clear();
+                    line = ch;
+                } else {
+                    line = candidate;
                 }
-                ++i;
-                continue;
+                i += step;
+                if (width == 0) {
+                    // 测宽失效时逐字符成行，保证循环必然终止
+                    if (!line.empty()) {
+                        mDisplay.push_back(line);
+                        line.clear();
+                    }
+                }
             }
-            const std::size_t step = detail::Utf8CharBytes(
-                static_cast<unsigned char>(text[i]));
-            const std::string ch = text.substr(i, step);
-            const std::string candidate = line + ch;
-            const int width = (mMeasure != nullptr)
-                                  ? mMeasure(candidate, mMeasureContext)
-                                  : static_cast<int>(candidate.size());
-            if (!line.empty() && width > mLayout.text_width) {
+            if (!line.empty()) {
                 mDisplay.push_back(line);
-                line = ch;
-            } else {
-                line = candidate;
             }
-            i += step;
-            if (width == 0) {
-                // 测宽失效时逐字符成行，保证循环必然终止
-                if (!line.empty()) {
-                    mDisplay.push_back(line);
-                    line.clear();
-                }
-            }
-        }
-        if (!line.empty()) {
-            mDisplay.push_back(line);
         }
     }
 
     bool onLastPage() const {
         return mPage + 1 >= pageCount();
+    }
+
+    // 写入表现层私有 context 键：先钳到本节点逻辑行范围，再绑定当前 node_id
+    void writeLineCursor(std::size_t cursor) {
+        const std::size_t clamped = ClampLineCursor(cursor, lineCount());
+        mSession.state.context[LineCursorNodeKey()] =
+            Value(Value::Type::String, false, 0.0, mStep.node_id);
+        mSession.state.context[LineCursorIndexKey()] =
+            Value(Value::Type::Number, false, static_cast<double>(clamped), "");
+    }
+
+    // 写游标并在逻辑行真的变化时通知 cue 调度；同页内重复调用不会重播句级事件
+    void setLineCursorAndNotify(std::size_t cursor) {
+        const std::size_t before = lineCursor();
+        writeLineCursor(cursor);
+        const std::size_t after = lineCursor();
+        if (after != before) {
+            mCues.onLineEntered(static_cast<long long>(after));
+            applyLineEvents(static_cast<long long>(after), true);
+        }
+    }
+
+    // 由当前显示页首行反推逻辑行号；空文本节点写 0
+    void syncLineCursorFromPageAndNotify() {
+        if (mLineStarts.empty()) {
+            setLineCursorAndNotify(0);
+            return;
+        }
+        setLineCursorAndNotify(PageToLine(mLineStarts, mPage * mPageSize));
     }
 
     StageLayout mLayout;
@@ -480,6 +639,7 @@ private:
     StagePresentation mPresentation;
     TypewriterCueDispatcher mCues;
     std::vector<std::string> mDisplay;
+    std::vector<std::size_t> mLineStarts;
     size_t mPage;
     size_t mPageSize;
     int mChoiceIndex;
