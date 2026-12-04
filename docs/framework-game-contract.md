@@ -39,7 +39,7 @@
 | `format_version` | integer | 是 | 本契约的版本号，当前为 `1`。框架据此选择解析路径 |
 | `title` | string | 是 | 游戏显示名，用于框架的游戏选择列表 |
 | `entry` | string | 是 | 剧本图路径，相对游戏包根目录 |
-| `font` | string | 否 | 正文字体路径；缺省时框架用内置字体 |
+| `font` | string | 否 | 正文字体路径，相对游戏包根目录；框架**不内置字体**，字体由游戏包提供 |
 | `bg_dir` | string | 否 | 背景图目录，相对游戏包根目录 |
 | `audio_dir` | string | 否 | 音频目录，相对游戏包根目录 |
 | `framework_min` | string | 否 | 运行本游戏所需的最低框架版本，如 `"3.1.0"` |
@@ -53,7 +53,7 @@
   "format_version": 1,
   "title": "示例游戏",
   "entry": "script/story.graph.json",
-  "font": "font/NotoSansSC.otf",
+  "font": "font/sample_zh.ttf",
   "bg_dir": "gfx/bg/",
   "audio_dir": "audio/",
   "framework_min": "3.1.0"
@@ -68,6 +68,7 @@
 - 新增字段只能追加，且框架必须忽略不认识的字段——这是向后兼容的前提。
 - `assets` 为语义追加，`format_version` 保持 `1`；旧包缺少该字段时按空映射处理，不报错。
 - `credits` 为语义追加，`format_version` 保持 `1`；旧包缺少该字段时按空数组处理，不报错。
+- `font` 指向的文件必须随游戏包分发，并覆盖壳层菜单文案的字符；框架不提供内置字体，也不按文件名猜测字体。选择顺序为：容器索引 `font`（相对容器根）→ 第一个非空包的 `manifest.font`（相对包根）→ 单包回退 `manifest.font`；三级全空时壳层只画纯色并阻断进入游戏。
 
 ---
 

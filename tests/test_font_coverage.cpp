@@ -96,14 +96,14 @@ static bool ReadFile(const char *path, std::vector<unsigned char> &out) {
 } // namespace fontcoverage
 
 TEST(sample_font_covers_shell_text) {
-    // 字体路径取自样例包 manifest，避免测试与具体文件名耦合。
+    // 字体路径取自样例包 manifest，不锁定具体文件名：
+    // 文件是否存在、中文 cmap 是否覆盖由下方检查保证。
     GamePack pack;
     std::string err;
     FilesystemResourceProvider provider;
     CHECK(LoadGamePack("examples/sample_gamepack", provider, pack, err));
-    if (!pack.manifest.font.empty()) {
-        CHECK(pack.manifest.font == "font/sample_zh.ttf");
-    }
+    CHECK(!pack.manifest.font.empty());
+    if (pack.manifest.font.empty()) return;
     const std::string font_path = std::string("examples/sample_gamepack/") +
                                   pack.manifest.font;
 
