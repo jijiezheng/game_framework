@@ -2,6 +2,8 @@
 #include "test_harness.h"
 // 表现层单测按仓库约定并入本翻译单元，不新增 CMake 源文件
 #include "test_presentation.cpp"
+// 样例包单测同样并入本翻译单元，不新增 CMake 源文件
+#include "test_sample_pack.cpp"
 #include <algorithm>
 #include <string>
 
