@@ -589,7 +589,17 @@ int main(int argc, char **argv) {
                      game_backend, global, warning);
         }
 
-        ShellViewRenderer shell_renderer(renderer, font_handle);
+        // 标题背景：约定 assetId "title_bg"，未注册时保持纯色（向后兼容）
+        std::string title_bg_path;
+        if (!packs.empty()) {
+            const GamePack &title_pack = packs[0];
+            std::string relative;
+            if (ResolveAsset(title_pack.manifest, "title_bg", relative) &&
+                !relative.empty()) {
+                title_bg_path = JoinPath(title_pack.root, relative);
+            }
+        }
+        ShellViewRenderer shell_renderer(renderer, font_handle, title_bg_path);
         while (backend.running()) {
             const platform::InputMask down = backend.pollInput(); // 每帧只采一次
             if (down & platform::kInputPlus) {

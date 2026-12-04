@@ -48,9 +48,22 @@ void drawFooter(SDL_Renderer *ren, TTF_Font *font, const std::string &text,
 
 } // namespace
 
-ShellViewRenderer::ShellViewRenderer(void *ren, void *font)
+ShellViewRenderer::ShellViewRenderer(void *ren, void *font,
+                                     const std::string &bg_path)
     : mRen(static_cast<SDL_Renderer *>(ren)),
-      mFont(static_cast<TTF_Font *>(font)) {
+      mFont(static_cast<TTF_Font *>(font)),
+      mBg(nullptr) {
+    // 背景可选：路径为空时保持纯色；加载失败也只退回纯色，不阻断标题
+    if (!bg_path.empty() && mRen != nullptr) {
+        mBg = loadTexture(mRen, bg_path.c_str());
+    }
+}
+
+ShellViewRenderer::~ShellViewRenderer() {
+    if (mBg != nullptr) {
+        SDL_DestroyTexture(mBg);
+        mBg = nullptr;
+    }
 }
 
 void renderFatalScreen(void *ren, void *font, const std::string &message) {
@@ -79,7 +92,12 @@ void ShellViewRenderer::render(const shell::ShellView &view) {
     SDL_SetRenderDrawColor(mRen, 18, 22, 34, 255);
     SDL_RenderClear(mRen);
 
-    // 无字体时只画纯色，不调用 wrapText / drawText（它们依赖有效 TTF_Font）
+    // 有标题背景先铺满；文字仍叠在其上。背景纹理可选，缺失时保持纯色。
+    if (mBg != nullptr) {
+        SDL_RenderCopyEx(mRen, mBg, nullptr, nullptr, 0, nullptr, SDL_FLIP_NONE);
+    }
+
+    // 无字体时只画背景/纯色，不调用 wrapText / drawText（它们依赖有效 TTF_Font）
     if (mFont == nullptr) {
         SDL_RenderPresent(mRen);
         return;
