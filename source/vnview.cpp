@@ -153,20 +153,27 @@ void VnView::renderBackground() {
     if (asset_id.empty()) {
         return;
     }
+    // 负缓存：失败过的 assetId 只尝试一次，后续帧静默跳过绘制（不崩溃、不阻断正文）
+    if (mFailedAssets.find(asset_id) != mFailedAssets.end()) {
+        return;
+    }
 
     std::map<std::string, SDL_Texture *>::iterator it = mTextures.find(asset_id);
     if (it == mTextures.end()) {
         if (mResolveAsset == nullptr) {
+            mFailedAssets.insert(asset_id);
             printf("VNView: background resolver missing asset=%s\n", asset_id.c_str());
             return;
         }
         const std::string path = mResolveAsset(asset_id, mResolveContext);
         if (path.empty()) {
+            mFailedAssets.insert(asset_id);
             printf("VNView: background asset not found: %s\n", asset_id.c_str());
             return;
         }
         SDL_Texture *tex = loadTexture(mRen, path.c_str());
         if (tex == nullptr) {
+            mFailedAssets.insert(asset_id);
             printf("VNView: background load failed: %s\n", path.c_str());
             return;
         }

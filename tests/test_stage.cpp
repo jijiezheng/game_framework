@@ -598,29 +598,50 @@ TEST(stage_reveal_chars_triggers_at_char) {
 }
 
 TEST(stage_restore_rebuilds_accumulated_snapshot) {
+    // 四节点链：入口 S_01 声明 bg_A，中间节点 S_02 声明 bg_B，
+    // 当前目标 S_04 不声明背景。这样「沿完整 history 重演」得到 bg_B，
+    // 而错误的「只重演入口 + 当前节点」只会得到入口的 bg_A —— 两者可区分。
     Graph graph = MakeChoiceChain({
         "{\"scene\":{\"background\":{\"assetId\":\"bg_A\"}},"
         "\"dialogue\":{\"text\":\"a\"}}",
-        "{\"dialogue\":{\"text\":\"b\"}}",
         "{\"scene\":{\"background\":{\"assetId\":\"bg_B\"}},"
-        "\"dialogue\":{\"text\":\"c\"}}"
+        "\"dialogue\":{\"text\":\"b\"}}",
+        "{\"dialogue\":{\"text\":\"c\"}}",
+        "{\"dialogue\":{\"text\":\"d\"}}"
     });
     PlayRecord plays;
     Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays);
 
     CHECK(stage.load(graph));
-    const RestoreFixture fixture = PrepareRestoreStage(stage);
-    CHECK(fixture.status == Status::Ok);
-    CHECK(stage.nodeId() == "S_03");
-    CHECK(stage.presentation().background_asset_id == "bg_B");
 
-    // 回溯到步号 1：核心重新推进到 S_02，表现层用快照重演恢复沿途状态
-    CHECK(stage.onAfterRestore(fixture.step));
-    CHECK(stage.kind() == StepResult::Kind::NeedChoice);
+    // 推进到 S_04，沿途按已消费边数记录检查点（步 0/1/2/3）
+    RewindStore store;
+    CHECK(RecordCheckpoint(store, stage.session().state.history.size(),
+                           stage.session().state) == Status::Ok);
+    CHECK(stage.handle(StageInput::Advance));
     CHECK(stage.nodeId() == "S_02");
-    CHECK(stage.content().dialogue.text == "b");
-    CHECK(stage.presentation().background_asset_id == "bg_A");
-    CHECK(stage.presentation().node_id == "S_02");
+    CHECK(RecordCheckpoint(store, stage.session().state.history.size(),
+                           stage.session().state) == Status::Ok);
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_03");
+    CHECK(RecordCheckpoint(store, stage.session().state.history.size(),
+                           stage.session().state) == Status::Ok);
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_04");
+    CHECK(stage.presentation().background_asset_id == "bg_B");
+    CHECK(RecordCheckpoint(store, stage.session().state.history.size(),
+                           stage.session().state) == Status::Ok);
+
+    // 回溯到步号 3：核心重新推进到 S_04，表现层用快照重演恢复沿途状态
+    StepResult step;
+    CHECK(RewindToStep(stage.session(), store, 3, step) == Status::Ok);
+    CHECK(stage.onAfterRestore(step));
+    CHECK(stage.kind() == StepResult::Kind::NeedChoice);
+    CHECK(stage.nodeId() == "S_04");
+    CHECK(stage.content().dialogue.text == "d");
+    // 快照必须是沿途累积值：bg_B 来自中间节点 S_02，而非入口 S_01 或当前 S_04
+    CHECK(stage.presentation().background_asset_id == "bg_B");
+    CHECK(stage.presentation().node_id == "S_04");
     CHECK(stage.error().empty());
 }
 

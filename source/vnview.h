@@ -12,6 +12,7 @@
 #include <switch.h>
 
 #include <map>
+#include <set>
 #include <string>
 
 #include "core/graph.h"
@@ -49,6 +50,8 @@ private:
     ResolveAssetPathFn mResolveAsset;
     void *mResolveContext;
     std::map<std::string, SDL_Texture *> mTextures;
+    // 解析/加载失败过的 assetId：负缓存，避免每帧重复日志与文件 I/O
+    std::set<std::string> mFailedAssets;
 
     void renderBackground();
     void renderBody();
