@@ -20,6 +20,7 @@
 #include "platform/platform_backend.h"
 #include "presentation/reading_pace.h"
 #include "presentation/stage.h"
+#include "presentation/typewriter.h"
 
 // 把 assetId 解析成可直接喂给 loadTexture 的完整路径；未找到时返回空串
 typedef std::string (*ResolveAssetPathFn)(const std::string &asset_id, void *context);
@@ -31,7 +32,9 @@ public:
            ResolveAssetPathFn resolve_asset, void *resolve_context,
            presentation::PlaySeFn play_se, void *se_context,
            presentation::PlayBgmFn play_bgm, void *bgm_context,
-           const presentation::ReadingSettings &reading_settings);
+           const presentation::ReadingSettings &reading_settings,
+           presentation::PlayVoiceFn play_voice = nullptr,
+           void *voice_context = nullptr);
     // 旧的 4 参构造保留：日志音频回调 + 默认阅读设置，供既有宿主调用方使用
     VnView(SDL_Renderer *ren, TTF_Font *font,
            ResolveAssetPathFn resolve_asset, void *resolve_context);
@@ -56,6 +59,9 @@ public:
     // 供 main 在回溯后驱动 Stage 静默接管会话（attach + onAfterRestore）
     presentation::Stage &stage() { return mStage; }
 
+    // 立即全显当前页：只触发本页范围内的 at_char cue，不翻页
+    void revealAllText();
+
 private:
     SDL_Renderer *mRen;
     TTF_Font *mFont;
@@ -68,7 +74,19 @@ private:
     // 解析/加载失败过的 assetId：负缓存，避免每帧重复日志与文件 I/O
     std::set<std::string> mFailedAssets;
 
+    // 打字机是页内进度：revealed/total 只对当前页有效
+    presentation::Typewriter mTypewriter;
+    std::string mLastNodeId;
+    std::size_t mLastPage = 0;
+    bool mForceRevealAll = false;
+
+    // 页内 revealed 换算成 Stage/VisiblePrefix 使用的全局 UTF-8 字符序号
+    std::size_t revealedCharIndex() const;
+    // 三处绘制（背景 / CG / 立绘）共用的纹理缓存与负缓存
+    SDL_Texture *textureForAsset(const std::string &asset_id, const char *kind);
     void renderBackground();
+    void renderCg();
+    void renderCharacters();
     void renderBody();
     void renderChoices();
     void renderHud();
