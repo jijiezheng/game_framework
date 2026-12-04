@@ -309,15 +309,12 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
                       std::to_string(static_cast<int>(step.status)) + "）";
                 fatal_message = err;
             } else {
-                ready = view.stage().onAfterRestore(step);
+                // Step 之后由 VnView 统一完成 Stage 恢复、全显与过渡抑制
+                ready = view.onAfterRestore(step);
                 if (!ready) {
-                    fatal_message = view.stage().error().empty()
+                    fatal_message = view.lastError().empty()
                                         ? "恢复后重建演出失败"
-                                        : view.stage().error();
-                } else {
-                    // 必须在 onAfterRestore 切到恢复节点之后全显：否则打字机基线
-                    // 仍是旧页，下一帧 configure 会把全显清回零
-                    view.revealAllText();
+                                        : view.lastError();
                 }
             }
         }
