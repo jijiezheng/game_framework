@@ -161,13 +161,14 @@ enum InputBit {
 ```cpp
 enum class ShellMode { Boot, PackSelect, Title, LoadGame, SaveGame,
                        Gallery, Settings, Credits, Game, Fatal };
+// 顺序不可照抄文档前后的排版：ShellActionKind 必须先定义，ShellAction 才能用它作成员类型
+enum class ShellActionKind { None, StartGame, LoadGame, SaveGame, Quit };
 // 默认值必须保留：既有调用点依赖 ShellAction() 得到 kind=None / slot=-1
 struct ShellAction {
     ShellActionKind kind = ShellActionKind::None;
     std::string pack_root;
     int slot = -1;
 };
-enum class ShellActionKind { None, StartGame, LoadGame, SaveGame, Quit };
 
 void enterSaveGame();   // 仅从 Game 调用；复制 Game 视图，显示 3 槽占用
 void notifySaveDone();  // 保存成功：回 Game，刷新 hint
