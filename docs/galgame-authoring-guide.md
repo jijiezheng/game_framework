@@ -1,0 +1,677 @@
+# Galgame 开发指南（v3.1 框架）
+
+> 面向：在本仓库框架上开发**新游戏**的剧本作者与工程开发者。
+> 依据：`source/core/` 的实际实现（不是设计稿），所有字段名与行为均可在代码中核对。
+> 最后核对：2026-12-04，对应提交 `25fc7b7`。§5 的编译命令与 §5.3、§6 的数据均在本机实测过。
+
+**配套文档**：
+
+- `docs/framework-game-contract.md` —— 框架与游戏包之间的契约（manifest schema、`content` 透传、版本兼容）。框架与游戏各自独立开发、升级时共同遵守这一份规范。
+- `docs/superpowers/specs/2026-12-03-galgame-framework-design.md` —— 六模块内部设计规格（实现期防偏差基准）。
+
+---
+
+## 0. 先看清现状
+
+框架分两层，**只有下层是完整的**：
+
+| 层 | 状态 | 说明 |
+| --- | --- | --- |
+| 核心 `source/core/` | ✅ 完成 | 平台无关，110 个 host 单测，aarch64 交叉编译通过 |
+| 表现层 | ⚠️ 实现就绪、数据为空 | `source/vnview.*` 只做黑底白字 + 翻页 + 选项；`source/presentation/content.h` 已能解析 v3.1 的 scene / audio / media / dialogue / interaction / systemFlags 六块，`cue.h` 的字中音效调度也有单测，但**当前剧本没有这些指令**，所以画面和声音都没接上 |
+
+`source/main.cpp` 现在跑的是 v3.1 剧本图，路径 `romfs:/script/story.v31.graph.json`。旧的 v1 指令流引擎（`vn.cpp` / `vn.h`）**已从仓库删除**；`romfs/script/story.json` 仍是遗留脚手架，主流程不使用。
+
+**结论**：能编译、能跑、能在实机上翻页和选项，也能走到结局（三种选项策略中「按步数轮换」到达 `NANA_M08`，27 步）。但**当前的瓶颈不在核心，而在「契约数据 → 表现层消费」这条闭环**：解析器已就绪，剧本里却没有 scene / audio 数据。
+
+> 剧本文件由转换器频繁重新生成，本文档里的具体数量都标注了实测时间。当前这份（2026-12-04 11:15 实测）是 **694 节点 / 1057 边 / 0 ERROR / 297 WARNING**。
+
+---
+
+## 1. 目录约定
+
+```
+romfs/
+  script/
+    story.v31.graph.json v3.1 剧本图（唯一入口，路径写死在 main.cpp 第 24 行）
+    story.json           v1 指令流脚本（旧脚手架遗留，主流程已不使用）
+  gfx/
+    bg/                  背景图（当前只有 v1 demo 的 3 张占位图）
+    char/                立绘（同上）
+  font/
+    NotoSansSC.otf       中文字体（表现层用 30px 打开，16.4 MB）
+tools/
+  graph_check/           剧本校验 CLI（独立的 CMake 工程）
+source/
+  main.cpp               平台初始化 + 主循环
+  vnview.h/.cpp          v3.1 表现层：解析 content_raw、翻页、选项
+  assets.* textutil.*    资源加载 / UTF-8 换行与测量
+source/core/             核心（不要在这里放任何剧情/资源名）
+```
+
+`Makefile` 里 `SOURCES := source source/core`，`INCLUDES := include source`——核心必须一起编进来，且表现层用 `#include "core/xxx.h"` 引核心头文件。
+
+`romfs/` 整个目录会被打包进 `.nro`。**资源体积直接等于产物体积**：字体 16.4 MB + 剧本 8.2 MB ≈ 24 MB，`.nro` 现在是 26 MB。
+
+---
+
+## 2. 剧本图 JSON 规范
+
+### 2.1 顶层结构
+
+```json
+{
+  "version": "3.1",
+  "entry_node_id": "SMAIN",
+  "global_fallback_target_id": null,
+  "declarations": { "flags": [], "vars": { "V001": 0 }, "collections": [] },
+  "nodes": [ ... ],
+  "edges": [ ... ],
+  "endings": [ ... ]
+}
+```
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `version` | 是 | 必须是字符串 `"3.1"`。写成数字 `3.1` 会被判 `InvalidGraph` |
+| `entry_node_id` | 是 | 入口节点，必须存在于 `nodes` |
+| `global_fallback_target_id` | 否 | 图级兜底目标。为 `null` 表示没有 |
+| `declarations` | 否 | 符号表，见 §2.5。**强烈建议写全** |
+| `nodes` / `edges` | 是 | 节点与边数组 |
+| `endings` | 否 | 结局规则数组 |
+
+**未知顶层字段会被忽略**（例如转换器写入的 `_conversion` 统计块），可以安全保留。
+
+### 2.2 节点
+
+```json
+{
+  "id": "PROL_A",
+  "kind": "presentation",
+  "content": { "...": "核心不解析，原样透传给表现层" },
+  "entry_effects": [],
+  "fallback_target_id": null,
+  "ending_id": null
+}
+```
+
+`kind` 只能取四个值，语义完全不同：
+
+| kind | 行为 | 是否有出口要求 |
+| --- | --- | --- |
+| `presentation` | 进入后**挂起**，等玩家推进或选择 | 有可用 choice ⇒ `NeedChoice`；无 choice 但有 auto ⇒ `NeedAdvance`；都没有 ⇒ 兜底 |
+| `router` | 静默自动流转，不挂起 | 必须有可用 auto 边，否则兜底 |
+| `action` | 同 `router`（纯执行 effects 后继续） | 同上 |
+| `terminal` | 结算结局，会话结束 | 无 |
+
+- `id` 全局唯一，重复会被加载器拒绝（`InvalidGraph`）。
+- `entry_effects` 在**进入节点时应用一次**，且只有这条路径能应用。回溯不会重放。
+- `ending_id` 只对 `terminal` 有意义，优先级高于 `endings` 规则。
+- `fallback_target_id` 指向本节点的兜底目标，必须存在。
+
+### 2.3 边
+
+```json
+{
+  "id": "e_goto_SMAIN_687",
+  "source_id": "SMAIN",
+  "target_id": "PROL_A",
+  "mode": "auto",
+  "priority": 0,
+  "label": "",
+  "locked_hint": "",
+  "guard": null,
+  "visibility_guard": null,
+  "effects": []
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `mode` | `auto` = 自动流转；`choice` = 玩家选项。**必填**，其它值判 `InvalidGraph` |
+| `priority` | 越大越优先。同 `priority` 时按**声明数组下标**升序，保证确定性 |
+| `label` | 选项文本。`mode == "choice"` 时**不能为空**（校验器报 `CHOICE_MISSING_LABEL`） |
+| `locked_hint` | 选项锁定时的提示文案 |
+| `guard` | 可选条件：为假时该 auto 边不可用 / 该 choice 不可选（显示为灰色） |
+| `visibility_guard` | 可选条件：为假时该选项**根本不出现**在列表里 |
+| `effects` | 沿这条边转移时应用的变更 |
+
+`visibility_guard` 和 `guard` 的区别很重要：前者是"玩家看不到"，后者是"看得到但点不了"。
+
+### 2.4 结局规则
+
+```json
+{ "ending_id": "BADJ_03", "priority": 0, "guard": null }
+```
+
+`terminal` 节点没有写 `ending_id` 时，按 `(-priority, decl_index)` 顺序取**第一条 guard 为真**的规则。
+
+⚠️ 如果 `terminal` 既没有 `ending_id`，也没有任何 `endings` 规则命中，结局 id 会是**空串**且不报错。建议每个 `terminal` 都显式写 `ending_id`。
+
+### 2.5 声明表与默认值
+
+```json
+"declarations": {
+  "flags": ["flag_seen_prologue"],
+  "vars": { "V023": 0, "V024": 100 },
+  "collections": ["cg", "items"]
+}
+```
+
+- `flags`：合法的布尔标记键
+- `vars`：合法的数值变量键**及其默认值**
+- `collections`：合法的字符串集合键
+- `context` 命名空间由运行时写入，**不需要声明**
+
+**默认值会自动回填**：guard 里引用 `{"ns":"var","key":"V023"}` 而没写 `default_value` 时，加载器会用 `declarations.vars.V023` 补上。所以声明表写全，剧本里就不用到处重复默认值。
+
+未在声明表中出现的键，校验器报 `UNDECLARED_SYMBOL`（阻断级）。
+
+### 2.6 条件树
+
+```json
+{ "kind": "cmp",
+  "left":  { "ns": "var", "key": "V023" },
+  "op": "eq",
+  "right": { "is_ref": false, "value": 0 } }
+```
+
+`kind` 五种：
+
+| kind | 结构 |
+| --- | --- |
+| `and` / `or` | `"children": [ {条件}, ... ]` |
+| `not` | `"child": {条件}` |
+| `cmp` | `"left": {状态引用}, "op": ..., "right": {操作数}` |
+| `contains` | `"collection": {状态引用}, "item": {操作数}` |
+
+`op` 取 `eq` `ne` `lt` `le` `gt` `ge`。
+
+- **状态引用**：`{"ns": "flag|var|collection|context", "key": "...", "default_value": ...}`（`ns` 也可写成 `namespace`）
+- **操作数**：常量 `{"is_ref": false, "value": <标量>}`；引用 `{"is_ref": true, "ref": {状态引用}}`
+
+跨类型比较（数字比字符串）恒为 `false`，不会报错——写错类型会静默走错分支，**这是最容易踩的坑**。
+
+### 2.7 效果
+
+```json
+{ "op": "add_var", "key": "V023", "value": 1 }
+```
+
+| op | 要求 | 说明 |
+| --- | --- | --- |
+| `set_flag` | `value` 必须是**布尔** | 写 `0/1` 会返回 `TypeMismatch` |
+| `set_var` | 任意标量 | 直接覆盖 |
+| `add_var` | `value` 必须是**数值**，且已有值也必须是数值 | 累加 |
+| `add_item` | `value` 必须是**字符串** | 集合插入，幂等 |
+| `remove_item` | `value` 必须是**字符串** | 集合删除，幂等 |
+| `set_context` | 任意标量 | 写运行时上下文 |
+
+⚠️ **命名空间由 `op` 决定，不是由 `key` 决定**。同一个字符串 `"V023"` 写在 `set_var` 里动的是 `variables`，写在 `add_item` 里动的是 `collections`，两者互不相干：
+
+| `op` | 作用命名空间 |
+| --- | --- |
+| `set_flag` | `flags` |
+| `set_var` / `add_var` | `variables` |
+| `add_item` / `remove_item` | `collections` |
+| `set_context` | `context` |
+
+⚠️ `current_node_id` 和 `entered_node_id` 由核心独占，`set_context` 写了也会被覆盖。
+
+⚠️ `set_var` **不做类型检查**，可以把一个数字变量直接覆盖成字符串；但之后对它 `add_var` 就会 `TypeMismatch`。要累加就用 `add_var`，要重置就用 `set_var`，别混用类型。
+
+---
+
+## 3. 编写规范
+
+### 3.1 节点粒度（**当前有一个未统一的约定，需要明确**）
+
+规格 §5.3 写的是"**一个 presentation 节点 = 一句台词**"。但当前转换器产出的实际剧本是"**一个节点 = 一个场景块**"，台词放在 `content.lines[]` 里：
+
+```json
+"content": {
+  "title": "场景标题",
+  "source_node_type": "纯顺序",
+  "ending_code": "",
+  "original_out_targets": ["OMAKE", "BADJ_02A"],
+  "lines": [
+    { "line": 1, "jp": "……", "zh": "……", "off": 48 },
+    { "line": 2, "jp": "……", "zh": "……", "off": 151 }
+  ]
+}
+```
+
+实测当前剧本：**205 个节点，平均每个节点 180 行台词，最大 1647 行**。
+
+两种粒度核心都能跑（核心不解析 `content`），差别在表现层：
+
+| 粒度 | 表现层职责 | 存档/回溯粒度 |
+| --- | --- | --- |
+| 一句一节点 | 直接渲染 `content` | **行级**，回溯精确 |
+| 场景块（现状） | 自己维护 `lines[]` 的播放游标 | **块级**，回溯会回到块首，丢掉块内进度 |
+
+⚠️ 这是当前最需要拍板的设计点。选"场景块"必须在表现层额外维护行游标并自己存进存档，否则玩家回溯会回到 180 行之前。
+
+### 3.2 命名约定（沿用现有剧本）
+
+- 节点 id 用大写 + 下划线，带场景前缀：`SMAIN`、`PROL_A`、`BADJ_02A`、`D2_G00`
+- 边 id 用 `e_<来源语义>_<源节点>_<序号>`：`e_goto_SMAIN_687`、`e_menu_BADJ_02A_0_0`
+- 变量用 `V###` 或语义前缀 `E###`，与 `declarations.vars` 严格对应
+
+id 只要全局唯一即可，但**保持可读性**对排查兜底链、死端问题帮助极大。
+
+### 3.3 选项
+
+```json
+{ "id": "e_menu_D2_G00_0_10", "source_id": "D2_G00", "target_id": "D2_G01",
+  "mode": "choice", "label": "寻找筱原惠", "priority": 0,
+  "guard": { "kind": "cmp", "left": {"ns":"var","key":"V023"}, "op":"eq",
+             "right": {"is_ref": false, "value": 0} },
+  "visibility_guard": null, "effects": [] }
+```
+
+- 一个 `presentation` 节点上有多条 `choice` 边时，只要有一条**可选**，就严格等玩家选择，不会自动走 auto 边。
+- 全部可见选项都被 `guard` 锁死、且没有可用 auto 边 ⇒ 走兜底 + 诊断事件（`ALL_CHOICES_LOCKED`），**不会挂起一排灰选项**。
+- 想"某些条件下不显示这个选项"，用 `visibility_guard`，不要用 `guard`。
+
+### 3.4 路由与条件分流
+
+`router` 节点只做条件分流，不产生挂起：
+
+```json
+{ "id": "D2_G01", "kind": "router", "content": null }
+```
+
+配合带 `guard` 的 auto 边使用。注意：
+- `router` 必须有至少一条无条件（`guard: null`）的 auto 边，否则校验器报 `ROUTER_WITHOUT_FALLBACK` 告警
+- 静态上无法证明有出口时，运行时无可用 auto 边 ⇒ 兜底 + `NO_AVAILABLE_AUTO_EDGE`
+
+### 3.5 兜底
+
+三层，从近到远：
+
+1. 节点级 `fallback_target_id`
+2. 图级 `global_fallback_target_id`
+3. 都没有 ⇒ 以 `system_dead_end` 收尾（会话结束，不是崩溃）
+
+兜底链会做**环检测**：同一节点第二次成为兜底起点就立即熔断并报 `FALLBACK_CYCLE_DETECTED`。合法长链最多 64 跳（`FALLBACK_HOP_LIMIT_EXCEEDED`）。
+
+**建议**：给每个 `presentation` 节点显式配 `fallback_target_id`，指向一个"内容缺失"的说明节点，而不是依赖图级兜底。
+
+### 3.6 结局
+
+`terminal` 节点显式写 `ending_id` 最稳：
+
+```json
+{ "id": "BADJ_03", "kind": "terminal", "ending_id": "BADJ_03" }
+```
+
+需要按条件动态决定结局时，才用 `endings` 规则表。
+
+---
+
+## 4. 素材规范
+
+### 4.1 图片
+
+| 类型 | 路径 | 规格 | 现状 |
+| --- | --- | --- | --- |
+| 背景 | `romfs/gfx/bg/*.png` | 1280×720，PNG | 表现层按全屏铺满绘制 |
+| 立绘 | `romfs/gfx/char/*.png` | 高度 720，宽度按比例，PNG 带透明 | 表现层水平居中、底部对齐 |
+
+立绘尺寸不是强制的，表现层按 `高度=720` 等比缩放。**建议**立绘原始高度就是 720，避免运行时缩放损失画质。
+
+### 4.2 字体
+
+`romfs/font/NotoSansSC.otf`，表现层以 **30px** 打开。
+
+- 全量 CJK 字体约 10 MB，是 `.nro` 体积的主要来源。要压体积就做子集化（只保留剧本用到的字符），能降到 1–2 MB。
+- 剧本文本必须是 **UTF-8**。
+
+### 4.3 音频
+
+`source/assets.cpp` 已经初始化了 SDL_mixer（44100Hz / 立体声 / 8 声道），并提供 `loadSound()` / `playSound()`。
+
+**契约与解析器都已就绪**：`source/presentation/content.h` 解析 `content.audio` 下的 `bgm` / `voice` / `seList`，`cue.h` 实现字中（at_char）、定时（after_ms）、立即（immediate）三种 SE 触发与快进补播策略，均有单测覆盖。
+
+⚠️ **但数据侧为空，播放侧没接**：当前剧本的 `content` 里没有音频块，`playSe` 仍只打日志，没有真正调用 mixer。要听到声音需要：
+1. 迁移器在 `content` 里输出 `audio` 块（这是数据侧的事，在 `H:/code/rea/smjre/`）
+2. 框架侧把 `content.h` 的解析结果接到 mixer 封装与 cue 调度上
+
+音效建议 WAV（`Mix_LoadWAV` 只吃 WAV；OGG 语音要用 `Mix_LoadMUS` 或先转 WAV）。
+
+### 4.4 文本编码
+
+JSON 文件用 **UTF-8 无 BOM**。带 BOM 会让 `json::parse` 在部分实现下失败。换行用 `\n`（现有剧本用 `\N` 是转换器保留的原文标记，不是 JSON 转义）。
+
+---
+
+## 5. 校验与调试
+
+### 5.1 剧本校验（提交前必跑）
+
+校验器只链接加载器和校验器，不碰表现层，所以任何平台都能编。
+
+⚠️ **当前状态（2026-12-04 11:56 实测）**：`tools/graph_check/` 目录**已从仓库移除**，`tests/CMakeLists.txt` 里也没有 graph_check target。仓库里只剩一个编好的 `tests/build/graph_check.exe`，可以直接跑：
+
+```bash
+./tests/build/graph_check.exe romfs/script/story.v31.graph.json
+```
+
+它是用旧版加载器编的，但校验规则与当前一致（实测 **0 errors / 237 warnings**）。要重建校验器，需要先把 `tools/graph_check/main.cpp` 和对应 CMake 配置加回来；下面是当时的构建方式，供恢复时参考。
+
+**CMake（恢复源码后可用）**
+
+```bash
+cmake -S tools/graph_check -B tools/graph_check/build -G Ninja
+cmake --build tools/graph_check/build
+./tools/graph_check/build/graph_check romfs/script/story.v31.graph.json
+```
+
+> Windows 下如果 CMake 报 `RC Pass 1 ... no such file or directory`，是 `rc.exe` / `mt.exe` 没被找到，
+> 显式指定即可：`-DCMAKE_RC_COMPILER="<SDK>/bin/<ver>/x64/rc.exe" -DCMAKE_MT="<SDK>/bin/<ver>/x64/mt.exe"`。
+> 最省事的做法还是从 "x64 Native Tools Command Prompt" 里跑，环境变量一次到位。
+
+**手工编译（Windows / MSVC，实测可跑）**
+
+```bash
+# 注意：在 Git Bash 里必须用 - 前缀而不是 / 前缀，否则 /I 会被当成盘符路径转掉
+cl -nologo -std:c++14 -EHs-c- -GR- -utf-8 -O2 -MD \
+   -Isource -Isource/core -Iinclude \
+   -Fo"build/" -Fe"build/graph_check.exe" \
+   tools/graph_check/main.cpp source/core/state.cpp source/core/diag.cpp \
+   source/core/guard.cpp source/core/graph.cpp source/core/validator.cpp \
+   -link -SUBSYSTEM:CONSOLE
+```
+
+**手工编译（主机 g++ / clang++）**
+
+```bash
+g++ -std=c++11 -fno-exceptions -fno-rtti \
+    -Isource/core -Iinclude \
+    tools/graph_check/main.cpp source/core/state.cpp source/core/diag.cpp \
+    source/core/guard.cpp source/core/graph.cpp source/core/validator.cpp \
+    -o graph_check
+```
+
+> 注意 include 路径是 `-Isource/core`，不是 `-Isource`——头文件是以 `#include "graph.h"` 这种平铺方式引用的。
+> 也不要图省事写 `source/core/*.cpp`，那会把 `machine.cpp` / `manager.cpp` 一起拉进来（能用，但没必要）。
+
+**输出示例（2026-12-04 02:20 实测）**
+
+```
+LoadGraph: Ok
+version=3.1 nodes=205 edges=578 endings=20 vars=120 guards=359
+[WARN] UNREACHABLE_NODE subject=D2_G06 detail=
+...
+[WARN] ENTRY_NODE_CYCLE subject=e_noexit_OMAKE detail=OMAKE
+...
+Validation: errors=0 warnings=88
+```
+
+当前 88 条告警的构成：`LOCKED_WITHOUT_HINT` 33、`DUPLICATE_EDGE` 26、`DUPLICATE_CHOICE_LABEL` 14、`ENTRY_NODE_CYCLE` 8、`UNREACHABLE_NODE` 7。
+
+退出码：`0` 通过 / `2` 文件打不开 / `3` 加载失败 / `4` 有 ERROR。
+
+校验器产出的码分两级：
+
+**阻断级（ERROR）** —— 必须修：
+
+| 码 | 含义 |
+| --- | --- |
+| `MISSING_ENTRY_NODE` | `entry_node_id` 不存在 |
+| `INVALID_FALLBACK_TARGET` | 节点兜底目标不存在 |
+| `INVALID_GLOBAL_FALLBACK_TARGET` | 图级兜底目标不存在 |
+| `INVALID_EDGE_SOURCE` / `INVALID_EDGE_TARGET` | 边连到不存在的节点 |
+| `CHOICE_MISSING_LABEL` | choice 边没有文案 |
+| `DEAD_END_NON_TERMINAL` | 非终结节点既无出边也无兜底 |
+| `UNDECLARED_SYMBOL` | 引用了声明表之外的键 |
+| `INVALID_STATE_REF` | 命名空间非法（只能是 flag/var/collection/context） |
+| `INVALID_GUARD_KIND` | 条件类型非法 |
+| `INVALID_EFFECT_OP` | 效果操作非法 |
+| `VERSION_MISMATCH` | 版本号不是 `"3.1"` |
+| `MULTIPLE_UNCONDITIONAL_AUTO` | 节点上没有 choice 边，却有多条恒真 `auto` 边 ⇒ 只有第一条生效，其余永远走不到 |
+
+**告警级（WARNING）** —— 建议修：
+
+| 码 | 含义 |
+| --- | --- |
+| `UNREACHABLE_NODE` | 从入口不可达（多半是废弃内容） |
+| `ROUTER_WITHOUT_FALLBACK` | router 没有无条件出边，且没有兜底 |
+| `MULTIPLE_UNCONDITIONAL_AUTO` | 同码但**节点有 choice 边**：会先挂起等选择，auto 扇出只是冗余死边 |
+| `DUPLICATE_CHOICE_LABEL` | 同一节点上有两条同名选项，菜单会出现重复条目 |
+| `DUPLICATE_EDGE` | 两条边同源同目标同模式同优先级，且条件与效果完全一致 |
+| `LOCKED_WITHOUT_HINT` | 可能被锁住的选项没有写 `locked_hint` |
+| `ENTRY_NODE_CYCLE` | 有边指向 `entry_node_id`，运行中回到起点 ⇒ 流程重开 |
+
+> `MULTIPLE_UNCONDITIONAL_AUTO` 会按"这些边是否真的参与决策"自动分级：
+> 没有 choice 边就是阻断级（路由真的错了），有 choice 边就降为告警（只是冗余）。
+> 所以同一个码可能同时出现在两张表里。
+
+校验器是纯函数，只读图、不改图、不改条件树；`GuardCount()` 与各节点/边的字段在校验前后完全一致（有单测固定这一点）。
+
+### 5.2 运行时诊断
+
+核心通过 `DiagnosticBus` 发五类事件，表现层和调试工具可以订阅：
+
+- `node_entered` —— 进入节点
+- `transition_taken` —— 消费了一条边
+- `guard_evaluated` —— 条件求值
+- `fallback_or_circuit_break` —— 兜底/熔断/结构性失败（看 `reason` 区分）
+- `rewind_applied` —— 回溯生效
+
+排查"为什么走到这个结局"时，把 `transition_taken` 的序列打出来最直接。
+
+### 5.3 七类结构缺陷：五类已自动化，两类仍需人工
+
+下面七类问题全部来自真实剧本的实测。①②③④⑦ 现在由校验器自动报出（码见 §5.1），⑤ 的"是否可达"也自动报、但"要不要保留"仍需人判断，⑥ 纯靠人工。
+
+---
+
+**① 一个节点挂多条无条件 `auto` 边 → 只有第一条生效，其余静默死掉**
+
+`[MULTIPLE_UNCONDITIONAL_AUTO]`，按严重度自动分两级：
+
+| 情形 | 级别 | 后果 |
+| --- | --- | --- |
+| 节点**没有** choice 边 | **ERROR** | auto 直接决定去向，除声明最早的一条外全部永远走不到 ⇒ 路由真的错了 |
+| 节点**有** choice 边 | WARNING | 会先挂起等玩家选择，auto 扇出只在全部选项都不可见时才触发 ⇒ 冗余死边 |
+
+> **当前剧本已不再触发这条**（转换器在 2026-12-04 02:12 的版本里把无条件扇出改成了带 `guard` 的边，条件数从 187 涨到 359）。
+> 但上一版曾有 **112 个节点**中招（88 ERROR + 24 WARNING），`D2_G00` 一条节点上就有 8 条 `guard=null` 的 `e_goto_*` 边、`D1_J07B` 是 `kept=e_goto_D1_J07B_1382 dead=4`。检查本身保留，防止回退。
+
+> 一个非 terminal 节点最多只能有 **1 条**无条件 `auto` 边。多条分支请用 `guard` 区分，或者插一个 `router` 节点。
+
+---
+
+**② 完全重复的边**
+
+`[DUPLICATE_EDGE]`（告警）。当前 **26 条**：同 source、同 target、同 mode、同 priority，且条件与效果也完全一致。例如 `D2_G00 → D2_J01` 出现两次、`GOOD_01 → GOOD_02` 出现两次。
+
+功能上无害（先声明的胜出），但会虚增边数、拖慢加载，并让"为什么走这条"难以追查。`detail` 里给的是被保留的那条边的 id，直接删掉 `subject` 指向的那条即可。
+
+---
+
+**③ 同一个选项被拆成两条 `choice` 边 → 菜单里出现两条一模一样的选项**
+
+`[DUPLICATE_CHOICE_LABEL]`（告警）。当前 **7 个节点、14 组重复文案**，合计 16 条多余选项：
+
+| 节点 | 选项数 | 重复组 | 重复文案 |
+| --- | --- | --- | --- |
+| `D2_G00` | 8 | 4 | `寻找筱原惠`×2、`寻找伊吹凉子`×2、`寻找名波奈奈子`×2、`回家`×2 |
+| `D3_G01` | 8 | 3 | `寻找筱原惠`×2、`寻找伊吹凉子`×2、`寻找名波奈奈子`×**3** |
+| `D4_G00` / `D4_G01` | 4 | 2 | `跟在村越后面`×2、`無視して教室へ向かう`×2 |
+| `D3_J01` | 4 | 1 | `施加催眠术`×**3** |
+| `D5_ASA_M1` / `D5_ASA_M2` | 6 | 1 | `篠原恵が……`×2 |
+
+成因：转换器把"一个选项 + 分支后果"编码成了"两条文案相同的选项边"，各挂一个互补的 `guard`（`V023 eq 0` / `V023 eq 1`）。
+
+**正确写法是一个选项一条边，分支交给下游 router**：
+
+```
+D2_G00 --choice "寻找筱原惠"--> D2_G01_route (router)
+                                  ├─ cond V023==1 --> D2_G02
+                                  └─ cond V023==0 --> D2_G01
+```
+
+> 之所以只报告警而不是错误：**"故意同名、去向不同"是合法设计**（视觉小说里常见）。校验器只负责提醒，最终由作者确认是有意为之还是转换器拆坏了。
+
+---
+
+**④ `guard` 当 `visibility_guard` 用，且 `locked_hint` 是空串**
+
+`[LOCKED_WITHOUT_HINT]`（告警），当前 **33 条**。全图 83 条 `choice` 边里，`visibility_guard` 使用数 = **0**，其中 33 条挂了 `guard` 而 `locked_hint` 全是空串。结果：玩家看到一排点不动的选项，**且没有任何文字解释为什么点不动**。
+
+- 不想让玩家看见 → 用 `visibility_guard`
+- 想显示但锁住 → 用 `guard`，**必须同时写 `locked_hint`**
+
+---
+
+**⑤ 孤儿节点（可达性已自动化，去留需人工）**
+
+`[UNREACHABLE_NODE]`（告警）。当前 7 个节点从入口完全不可达，且都没有任何入边：
+
+```
+D2_G06  D2_G07  D4_J11&12  EXTRA  GOOD_01&02  STAFF_ROLL  STITLE
+```
+
+其中 `D4_J11&12` / `GOOD_01&02` 的命名带 `&`，而 `D4_J11`、`D4_J12`、`GOOD_01`、`GOOD_02` 也都存在且**都被正常引用**——这是转换器把"合并块"和"拆分块"同时吐出来了，合并块是残留。
+
+`EXTRA` / `STITLE` / `STAFF_ROLL` 是典型的需要从标题界面进入的内容，但框架只有一个入口 `entry_node_id`，它们现在等于死内容。
+
+> 校验器只报"不可达"，**不会替你决定删还是接回**。删掉会丢内容，接回需要先定入口规则（比如支持多入口或加一个标题菜单节点）。
+
+---
+
+**⑥ 每个 `presentation` 节点的选项数（纯人工）**
+
+去重后当前剧本是 2 选项 ×18 节点、4 选项 ×4 节点、5 选项 ×3 节点。**单节点超过 4 个选项时**要确认是不是又把多轮对话压平到一屏了——这是 §3.1 节点粒度问题的直接症状，校验器无法判断"4 个选项"到底是设计还是转换事故。
+
+---
+
+**⑦ 指回入口节点的边 → 流程重开，走不到结局**
+
+`[ENTRY_NODE_CYCLE]`（告警），当前 **8 条**，全部来自转换器的 `NO_EXIT_REWIRED` 兜底：
+
+```
+D2_G05  D3_ASA2  D5_RYOU_TUNAGI  EXTRA  LOGO  OMAKE  STAFF_ROLL  STITLE   →  SMAIN
+```
+
+后果是实打实的：入口 `SMAIN` 只有一条恒真出边到 `PROL_A`，所以任何走到这 8 个节点之一的路径都会**从头开始**。实测自动播放（三种选项策略）全部在 10~11 步内撞环：
+
+```
+# 环 1
+SMAIN → PROL_A → D1_ASA1 → D1_G00 → D1_G01 → D1_G02 → D1_J03 → D1_J05
+      → D2_G00 → D2_G03 → OMAKE → SMAIN ↺
+
+# 环 2
+D2_G00 → D2_J01 → D2_G00 ↺
+```
+
+其中 `OMAKE`、`LOGO`、`_START` 的 `content` 里 `lines` 都是 **0 条**——它们是空壳节点，唯一的出口就是那条回边。
+
+> 为什么只告警不报错：静态上无法断言"一定走不到结局"，别的分支可能通向 20 个 terminal 之一。
+> 但**只要实际游玩撞上就是死局**，所以看到这条告警应当按阻断级处理。
+
+**校验器不会替你改数据。** 让流程能收尾的最小改动是把这 8 条回边改指到一个 `terminal` 节点（例如新增 `T_SYSTEM_END`），而不是指回入口。
+
+---
+
+## 6. 性能与规模约束
+
+当前剧本实测数据（694 节点 / 1057 边 / 20 结局 / 7.84 MB / 2.9 万行台词）：
+
+| 环节 | 实测 / 现状 | 风险 |
+| --- | --- | --- |
+| 加载 + 校验 | PC（MSVC `-O2`）**0.50 s** | Switch 单核性能约为桌面 1/4~1/6，预计 **2–3 s**；目前是同步加载，会黑屏这段时间 |
+| **内存峰值** | PC x64 实测 **23.6 MB**（进程基线 7.9 + 文件文本 8.2 + Graph 7.4） | 已改成逐元素切片解析，不再为整份剧本建 DOM（改前是 **58.4 MB**）。剩下的主要开销就是整份文本常驻，要再降需要 mmap |
+| 加载后常驻 | **15.5 MB**，其中 `content_raw` 合计 **5.1 MB** | `content_raw` 是 Graph 里最大的一块；懒加载可再省 5 MB，但会引入随机读 |
+| 单步推进 | `State` 全量深拷贝 ×3（`ApplyAll` / 赋值 / `StepResult`） | 拷贝量随 `history` 线性增长 ⇒ 整场 **O(n²)** |
+| 单节点挂起 | `content_raw` 整串拷贝 | 当前最大节点 1389 行，一次挂起会拷约 170 KB |
+
+**内存是怎么降下来的**（`source/core/graph.cpp` 的 `LoadGraph`）：
+
+原来的写法是 `json::parse(整份文本)` 建一棵完整 DOM，再从中取字段。8 MB 级的 JSON 建出来的 DOM 要占 26 MB，而它只活到 `LoadGraph` 返回就销毁——峰值全被它撑起来了。
+
+现在改成"定位 + 切片"：先用一个只认括号/引号/转义的小扫描器在原文上定位 `nodes` / `edges` / `endings` 三个数组，再对**每个元素**单独调用 `json::parse`，解析完立即释放。单元素的 DOM 只有几十 KB，所以峰值里那 26 MB 直接消失了。语义完全没变——每个元素仍然交给 nlohmann 解析，所有字段校验规则一行没动；实测新旧实现在真实剧本上的输出**逐字节一致**（当时 825 节点的 `content_raw`、1181 条边的 guard 树、20 条结局规则全同）。
+
+**写剧本时的取舍**：
+- 节点越碎，存档/回溯越精确，但节点数、边数、`State` 拷贝次数同步上涨
+- 节点越大，加载和内存越省，但回溯粒度变粗
+
+按当前 205 节点的规模还没问题；**超过 1000 节点前**应该先处理 `State` 拷贝（例如把 `history` 改成持久化链或增量快照），否则单步耗时会随游玩时长明显劣化。
+
+---
+
+## 7. 常见坑清单
+
+1. **`set_flag` 写 `0/1`** —— 必须是 `true/false`，否则 `TypeMismatch`
+2. **`add_var` 作用在字符串变量上** —— `TypeMismatch`，且不会静默置 0
+3. **条件里数字比字符串** —— 恒 `false`，不报错，静默走错分支
+4. **`terminal` 不写 `ending_id` 且没有规则命中** —— 结局 id 是空串，不报错
+5. **`router` 没有无条件出边** —— 运行时可能无路可走，只能兜底
+6. **用 `guard` 代替 `visibility_guard`** —— 玩家会看到一排点不动的灰选项；而且 `locked_hint` 必须一起写，否则连原因都不显示
+7. **`content` 里塞了核心该知道的东西** —— 核心完全不解析 `content`，任何剧情逻辑都必须表达成节点/边/条件/效果
+8. **剧本 JSON 带 BOM** —— 解析失败
+9. **改 `source/core/` 里加剧情相关的名字** —— 违反分层，核心必须对内容一无所知
+10. **一个选项拆成两条 `choice` 边** —— 菜单里出现两条同文案选项。**一个选项只能一条边**，分支交给下游 router → `DUPLICATE_CHOICE_LABEL`
+11. **一个节点挂多条无条件 `auto` 边** —— 只有声明最早的一条生效，其余静默死掉 → `MULTIPLE_UNCONDITIONAL_AUTO`（无 choice 边时是 ERROR）
+12. **完全重复的边** —— 功能无害但虚增规模、拖慢加载 → `DUPLICATE_EDGE`
+13. **孤儿节点** —— 没有入边、从入口不可达；转换器合并块/拆分块同时保留是典型来源 → `UNREACHABLE_NODE`
+14. **锁定的选项不写 `locked_hint`** —— 玩家看到点不动的灰条却不知为何 → `LOCKED_WITHOUT_HINT`
+15. **有边指回 `entry_node_id`** —— 流程会从头重开，永远走不到结局 → `ENTRY_NODE_CYCLE`（§5.3 ⑦）
+16. **`lines[]` 里同一条源文本连发两次** —— 玩家看到"上下两句一模一样"。判据：相邻两条 `line` 号相同、`jp`/`zh` 全等、`off` 只差 10 字节，且**下一个行号被跳过**（`line` 序列呈 `12, 12, 14`）。这是抽取侧的产物，校验器查不出来（每条记录单独看都合法）。**该问题已在转换器侧修复**：2026-12-04 03:50 之后重生成的剧本中此类重复为 0（29207 行全部唯一）。曾短暂加过表现层去重，现随 `vnview.cpp` 重写一并移除——数据修好了就不需要兜底。
+
+---
+
+## 8. 从零做一个新游戏的步骤
+
+1. **定结构**：画节点图（场景块 / 选项点 / 结局），标出所有需要记录的变量
+2. **写声明表**：把所有 flag / var / collection 先声明好，给出合理默认值
+3. **写节点**：每个 `presentation` 填 `content`，每个 `terminal` 填 `ending_id`
+4. **连边**：选项用 `mode: "choice"` + `label`，条件分流用 `mode: "auto"` + `guard`
+5. **配兜底**：每个 `presentation` 给 `fallback_target_id`，图级再配一个。**兜底目标绝不能是入口节点**
+6. **跑校验**：`graph_check`，ERROR 清零，WARNING 逐条判断（§5.1 有完整码表）；只剩 §5.3 的 ⑤⑥ 需要人工拍板
+7. **补表现层**：仓库里已有一份最小实现 `source/vnview.*` 可以照抄或直接扩展——它演示了三个 API 的正确调用顺序、`content_raw` 的解析方式、以及 `selectable` / `locked_hint` 的渲染
+8. **编译**：双击 `build.bat`，产出 `game_dev.nro`（全量约 24 秒）
+   - **必须走 devkitPro 自己的 MSYS2 shell**，不要在本机 Git Bash / cmd 里直接 `make`。`build.bat` 就是 `"F:\devkitPro\usr\bin\bash.exe" -lc "cd /f/ai/game_dev && make"`，只有在这个 shell 里 `DEVKITPRO=/opt/devkitpro` 才是有效挂载点
+   - 在外部 shell 里直接 `make` 会踩两个坑：① `base_tools` 用 `sed 's/^\([a-zA-Z]\):/\/\1/'` 从 `DEVKITPRO` 推导 `DEVKITPATH`，本机 MSYS2 的 `sed` 会吃掉 `\/` 转义导致 `DEVKITPATH` 变成空串，于是 `portlibs` 头文件和编译器路径全丢；② make 不把 `TMP`/`TEMP`/`TMPDIR` 传给子进程，gcc 退回 `C:\WINDOWS` 建临时文件并报 `Cannot create temporary file in C:\WINDOWS\`
+9. **实机验证**：`.nro` 拷到 SD 卡，通过 hbmenu 启动（**按住 R 点开已装游戏**的方式进入，否则 HID 权限不完整）
+
+---
+
+## 9. 核心对外的三个 API
+
+表现层只需要这三个入口，其它都是内部实现：
+
+```cpp
+// 从当前节点推进，直到挂起或结算
+StepResult StepUntilSuspendOrEnd(Session &session);
+
+// 玩家读完当前台词/场景块后推进（仅 NeedAdvance 挂起态合法）
+StepResult SubmitAdvance(Session &session);
+
+// 玩家点了某个选项（仅 NeedChoice 挂起态合法）
+StepResult SubmitPlayerChoice(Session &session, const std::string &edge_id);
+```
+
+`StepResult::kind` 四种：`NeedAdvance` / `NeedChoice` / `Ended` / `Error`。
+
+⚠️ 返回 `Error` 时**会话不会被自动修复**，但也不会被标记成已结束——同一节点可以重试（`entry_effects` 不会重放）。要放弃就重建 `Session`。
+
+**一个最小可用的调用循环**（摘自 `source/vnview.cpp`）：
+
+```cpp
+// 进游戏时推进一次
+StepResult step = StepUntilSuspendOrEnd(session);
+
+// 玩家按 A
+if (step.kind == StepResult::Kind::NeedAdvance) {
+    step = SubmitAdvance(session);
+} else if (step.kind == StepResult::Kind::NeedChoice) {
+    // 只能用 step.choices 里给出的 edge_id；selectable 为 false 的不能提交
+    step = SubmitPlayerChoice(session, step.choices[picked].edge_id);
+}
+```
+
+`step.choices` 的每一项带 `edge_id` / `label` / `locked_hint` / `selectable`，表现层不需要自己判断条件——核心已经算好了。

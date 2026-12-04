@@ -1,9 +1,18 @@
-// main.cpp —— galgame demo 入口
+// main.cpp —— v3.1 galgame 入口：SDL2 窗口 + 手柄 + 核心状态机
+//
+// 分层：本文件只做平台初始化与主循环，剧情推进全部交给 VnView（表现层），
+// VnView 再通过 StepUntilSuspendOrEnd / SubmitAdvance / SubmitPlayerChoice
+// 三个入口驱动核心。核心对 SDL2 / libnx 一无所知。
 #include <SDL2/SDL.h>
 #include <switch.h>
+
 #include <cstdio>
+#include <string>
+#include <vector>
+
 #include "assets.h"
-#include "vn.h"
+#include "textutil.h"
+#include "vnview.h"
 
 namespace {
 
@@ -11,13 +20,16 @@ constexpr int kScreenW = 1280;
 constexpr int kScreenH = 720;
 constexpr int kFontSize = 30;
 
+// v3.1 剧本图路径（唯一入口，写死在这里）
+const char *kScriptPath = "romfs:/script/story.v31.graph.json";
+
 bool initVideo(SDL_Window **win, SDL_Renderer **ren) {
     logStep("V1 SDL_Init video");
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         logStep("V1 SDL_INIT_FAIL");
         return false;
     }
-    *win = SDL_CreateWindow("vn demo", 0, 0, kScreenW, kScreenH, 0);
+    *win = SDL_CreateWindow("galgame", 0, 0, kScreenW, kScreenH, 0);
     if (*win == nullptr) {
         logStep("V2 WINDOW_FAIL");
         return false;
@@ -34,9 +46,25 @@ bool initVideo(SDL_Window **win, SDL_Renderer **ren) {
     return true;
 }
 
+// 启动失败时把原因画在屏幕上，而不是直接退回 hbmenu（黑屏最难排查）
+void renderFatal(SDL_Renderer *ren, TTF_Font *font, const std::string &message) {
+    const std::vector<std::string> lines = wrapText(font, message, 1140);
+    SDL_SetRenderDrawColor(ren, 20, 10, 10, 255);
+    SDL_RenderClear(ren);
+    int y = 200;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        drawText(ren, font, lines[i].c_str(), 70, y, SDL_Color{255, 140, 140, 255});
+        y += 44;
+    }
+    drawText(ren, font, "按 + 退出", 70, y + 44, SDL_Color{180, 180, 200, 255});
+    SDL_RenderPresent(ren);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
     logStep("G1 start");
 
     SDL_Window *win = nullptr;
@@ -45,7 +73,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    // 固件 20.x 必须显式声明支持的手柄类型
+    // 固件 20.x 必须先声明支持的手柄类型，否则所有按键都读成 0
     hidInitialize();
     hidSetSupportedNpadStyleSet(0x1FF);
     PadState pad;
@@ -53,45 +81,66 @@ int main(int argc, char **argv) {
 
     if (!assetsInit()) {
         logStep("G2 ASSETS_FAIL");
+        SDL_DestroyRenderer(ren);
+        SDL_DestroyWindow(win);
+        SDL_Quit();
         return 1;
     }
 
     TTF_Font *font = loadFont("romfs:/font/NotoSansSC.otf", kFontSize);
     if (font == nullptr) {
         logStep("G3 FONT_FAIL");
+        assetsShutdown();
+        SDL_DestroyRenderer(ren);
+        SDL_DestroyWindow(win);
+        SDL_Quit();
         return 1;
     }
 
-    VNEngine vn(ren, font);
-    if (!vn.load("romfs:/script/story.json")) {
+    VnView view(ren, font);
+    if (!view.load(kScriptPath)) {
         logStep("G4 SCRIPT_FAIL");
+        // 停在错误画面上，方便实机上看清失败原因
+        while (appletMainLoop()) {
+            padUpdate(&pad);
+            if (padGetButtonsDown(&pad) & HidNpadButton_Plus) {
+                break;
+            }
+            renderFatal(ren, font, view.lastError());
+        }
+        TTF_CloseFont(font);
+        assetsShutdown();
+        SDL_DestroyRenderer(ren);
+        SDL_DestroyWindow(win);
+        SDL_Quit();
         return 1;
     }
     logStep("G5 RUNNING");
 
-    Uint32 last = SDL_GetTicks();
+    // 用 SDL 时钟计算真实帧间隔，并限制上限，避免切后台回来后一次性超时
+    Uint32 last_ticks = SDL_GetTicks();
+
     while (appletMainLoop()) {
         padUpdate(&pad);
 
-        Uint32 now = SDL_GetTicks();
-        float dt = (now - last) / 1000.0f;
-        last = now;
-        if (dt > 0.1f) dt = 0.1f;
+        const Uint32 now_ticks = SDL_GetTicks();
+        float dt = static_cast<float>(now_ticks - last_ticks) / 1000.0f;
+        last_ticks = now_ticks;
+        if (dt > 0.1f) {
+            dt = 0.1f;
+        }
 
-        vn.update(&pad, dt);
-
-        // + 键随时退出，结局画面按 A 结束
-        u64 down = padGetButtonsDown(&pad);
+        const u64 down = padGetButtonsDown(&pad);
         if (down & HidNpadButton_Plus) {
             break;
         }
-        if (vn.isFinished() && (down & HidNpadButton_A)) {
+
+        view.update(&pad, dt);
+        if (view.isFinished()) {
             break;
         }
 
-        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
-        SDL_RenderClear(ren);
-        vn.render();
+        view.render();
         SDL_RenderPresent(ren);
     }
 

@@ -39,9 +39,11 @@ include $(DEVKITPRO)/libnx/switch_rules
 #---------------------------------------------------------------------------------
 TARGET		:=	$(notdir $(CURDIR))
 BUILD		:=	build
-SOURCES		:=	source
+# source/core 是平台无关的 v3.1 核心，必须一起编进来
+SOURCES		:=	source source/core
 DATA		:=	data
-INCLUDES	:=	include
+# source 让表现层用 #include "core/xxx.h" 引核心头文件
+INCLUDES	:=	include source
 ROMFS	:=	romfs
 
 #---------------------------------------------------------------------------------
@@ -54,7 +56,7 @@ CFLAGS	:=	-g -Wall -O2 -ffunction-sections \
 
 CFLAGS	+=	$(INCLUDE) -D__SWITCH__
 
-CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions
+CXXFLAGS	:= $(CFLAGS) -std=c++11 -fno-rtti -fno-exceptions
 
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)

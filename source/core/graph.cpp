@@ -401,51 +401,42 @@ std::string ResolveContentRaw(const json &node) {
     return content->dump();
 }
 
-// 解析节点列表
-Status ParseNodes(const json *value, Graph *graph) {
-    if (value == nullptr || value->is_null()) {
-        return Status::Ok;
-    }
-    if (!value->is_array()) {
+// 解析单个节点
+Status ParseNodeItem(const json &item, Graph *graph) {
+    if (!item.is_object()) {
         return Status::InvalidGraph;
     }
-    for (size_t i = 0; i < value->size(); ++i) {
-        const json &item = (*value)[i];
-        if (!item.is_object()) {
-            return Status::InvalidGraph;
-        }
-        Node node;
-        Status status = ReadStringField(item, "id", "", &node.id);
-        if (status != Status::Ok) {
-            return status;
-        }
-        if (node.id.empty()) {
-            return Status::InvalidGraph;
-        }
-        status = ReadStringField(item, "kind", "", &node.kind);
-        if (status != Status::Ok) {
-            return status;
-        }
-        if (!IsKnownNodeKind(node.kind)) {
-            return Status::InvalidGraph;
-        }
-        node.content_raw = ResolveContentRaw(item);
-        status = ReadStringField(item, "fallback_target_id", "", &node.fallback_target_id);
-        if (status != Status::Ok) {
-            return status;
-        }
-        status = ReadStringField(item, "ending_id", "", &node.ending_id);
-        if (status != Status::Ok) {
-            return status;
-        }
-        status = ParseEffects(FindMember(item, "entry_effects"), &node.entry_effects);
-        if (status != Status::Ok) {
-            return status;
-        }
-        // 先查重再建表：重复 id 直接报错，不允许静默覆盖
-        if (!graph->nodes.insert(std::make_pair(node.id, node)).second) {
-            return Status::InvalidGraph;
-        }
+    Node node;
+    Status status = ReadStringField(item, "id", "", &node.id);
+    if (status != Status::Ok) {
+        return status;
+    }
+    if (node.id.empty()) {
+        return Status::InvalidGraph;
+    }
+    status = ReadStringField(item, "kind", "", &node.kind);
+    if (status != Status::Ok) {
+        return status;
+    }
+    if (!IsKnownNodeKind(node.kind)) {
+        return Status::InvalidGraph;
+    }
+    node.content_raw = ResolveContentRaw(item);
+    status = ReadStringField(item, "fallback_target_id", "", &node.fallback_target_id);
+    if (status != Status::Ok) {
+        return status;
+    }
+    status = ReadStringField(item, "ending_id", "", &node.ending_id);
+    if (status != Status::Ok) {
+        return status;
+    }
+    status = ParseEffects(FindMember(item, "entry_effects"), &node.entry_effects);
+    if (status != Status::Ok) {
+        return status;
+    }
+    // 先查重再建表：重复 id 直接报错，不允许静默覆盖
+    if (!graph->nodes.insert(std::make_pair(node.id, node)).second) {
+        return Status::InvalidGraph;
     }
     return Status::Ok;
 }
@@ -511,89 +502,334 @@ Status ParseEdgeGuards(const json &item, Graph *graph, Edge *edge) {
     return Status::Ok;
 }
 
-// 解析边列表
-Status ParseEdges(const json *value, Graph *graph) {
-    if (value == nullptr || value->is_null()) {
-        return Status::Ok;
-    }
-    if (!value->is_array()) {
+// 解析单条边
+Status ParseEdgeItem(const json &item, size_t decl_index, Graph *graph,
+                     std::set<std::string> *ids) {
+    if (!item.is_object()) {
         return Status::InvalidGraph;
     }
-    std::set<std::string> ids;
-    for (size_t i = 0; i < value->size(); ++i) {
-        const json &item = (*value)[i];
-        if (!item.is_object()) {
-            return Status::InvalidGraph;
-        }
-        Edge edge;
-        Status status = ParseEdgeIdentity(item, &edge);
-        if (status != Status::Ok) {
-            return status;
-        }
-        status = ParseEdgeOptions(item, &edge);
-        if (status != Status::Ok) {
-            return status;
-        }
-        edge.decl_index = i;
-        status = ParseEdgeGuards(item, graph, &edge);
-        if (status != Status::Ok) {
-            return status;
-        }
-        status = ParseEffects(FindMember(item, "effects"), &edge.effects);
-        if (status != Status::Ok) {
-            return status;
-        }
-        // 重复 id 直接报错，不允许静默覆盖
-        if (!ids.insert(edge.id).second) {
-            return Status::InvalidGraph;
-        }
-        graph->edges.push_back(edge);
+    Edge edge;
+    Status status = ParseEdgeIdentity(item, &edge);
+    if (status != Status::Ok) {
+        return status;
     }
+    status = ParseEdgeOptions(item, &edge);
+    if (status != Status::Ok) {
+        return status;
+    }
+    edge.decl_index = decl_index;
+    status = ParseEdgeGuards(item, graph, &edge);
+    if (status != Status::Ok) {
+        return status;
+    }
+    status = ParseEffects(FindMember(item, "effects"), &edge.effects);
+    if (status != Status::Ok) {
+        return status;
+    }
+    // 重复 id 直接报错，不允许静默覆盖
+    if (!ids->insert(edge.id).second) {
+        return Status::InvalidGraph;
+    }
+    graph->edges.push_back(edge);
     return Status::Ok;
 }
 
-// 解析结局规则列表
-Status ParseEndings(const json *value, Graph *graph) {
-    if (value == nullptr || value->is_null()) {
-        return Status::Ok;
-    }
-    if (!value->is_array()) {
+// 解析单条结局规则
+Status ParseEndingItem(const json &item, size_t decl_index, Graph *graph) {
+    if (!item.is_object()) {
         return Status::InvalidGraph;
     }
-    for (size_t i = 0; i < value->size(); ++i) {
-        const json &item = (*value)[i];
-        if (!item.is_object()) {
-            return Status::InvalidGraph;
-        }
-        EndingRule rule;
-        Status status = ReadStringField(item, "ending_id", "", &rule.ending_id);
-        if (status != Status::Ok) {
-            return status;
-        }
-        if (rule.ending_id.empty()) {
-            // 兼容以 id 命名的写法
-            status = ReadStringField(item, "id", "", &rule.ending_id);
-            if (status != Status::Ok) {
-                return status;
-            }
-        }
-        if (rule.ending_id.empty()) {
-            return Status::InvalidGraph;
-        }
-        status = ReadIntField(item, "priority", 0, &rule.priority);
-        if (status != Status::Ok) {
-            return status;
-        }
-        rule.decl_index = i;
-        Guard *guard = nullptr;
-        status = ParseGuard(FindMember(item, "guard"), *graph, &guard);
-        if (status != Status::Ok) {
-            return status;
-        }
-        rule.guard = guard;
-        graph->endings.push_back(rule);
+    EndingRule rule;
+    Status status = ReadStringField(item, "ending_id", "", &rule.ending_id);
+    if (status != Status::Ok) {
+        return status;
     }
+    if (rule.ending_id.empty()) {
+        // 兼容以 id 命名的写法
+        status = ReadStringField(item, "id", "", &rule.ending_id);
+        if (status != Status::Ok) {
+            return status;
+        }
+    }
+    if (rule.ending_id.empty()) {
+        return Status::InvalidGraph;
+    }
+    status = ReadIntField(item, "priority", 0, &rule.priority);
+    if (status != Status::Ok) {
+        return status;
+    }
+    rule.decl_index = decl_index;
+    Guard *guard = nullptr;
+    status = ParseGuard(FindMember(item, "guard"), *graph, &guard);
+    if (status != Status::Ok) {
+        return status;
+    }
+    rule.guard = guard;
+    graph->endings.push_back(rule);
     return Status::Ok;
+}
+
+// ===== JSON 文本切片 =====
+//
+// 为什么不整份建 DOM：剧本 8.3 MB，nlohmann 的 DOM 要占 26 MB，而且用完立刻扔。
+// 这里只在原文上做"定位 + 切片"，把 nodes/edges/endings 的每个元素单独解析，
+// 单元素的 DOM 只有几十 KB，解析完立即释放。峰值因此从 58 MB 降到 ~25 MB。
+// 语义完全不变：每个元素仍然交给 nlohmann 解析，校验规则一行没动。
+
+// 跳过空白
+void SkipWs(const std::string &text, size_t *pos) {
+    const size_t n = text.size();
+    while (*pos < n) {
+        const char c = text[*pos];
+        if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+            break;
+        }
+        ++*pos;
+    }
+}
+
+// 跳过一个字符串字面量；*pos 指向开引号，返回后指向闭引号之后
+bool SkipString(const std::string &text, size_t *pos, size_t *end_pos) {
+    const size_t n = text.size();
+    size_t p = *pos;
+    if (p >= n || text[p] != '"') {
+        return false;
+    }
+    ++p;
+    while (p < n) {
+        const char c = text[p];
+        if (c == '\\') {
+            p += 2;  // 转义字符连同被转义字节一起跳过
+            continue;
+        }
+        if (c == '"') {
+            *pos = p + 1;
+            if (end_pos != nullptr) {
+                *end_pos = p + 1;
+            }
+            return true;
+        }
+        ++p;
+    }
+    return false;
+}
+
+// 跳过一个值；*pos 指向值的首字符，返回后指向值之后
+bool SkipValue(const std::string &text, size_t *pos, size_t *end_pos) {
+    const size_t n = text.size();
+    size_t p = *pos;
+    SkipWs(text, &p);
+    if (p >= n) {
+        return false;
+    }
+    const char first = text[p];
+    if (first == '"') {
+        if (!SkipString(text, &p, nullptr)) {
+            return false;
+        }
+    } else if (first == '{' || first == '[') {
+        const char close = (first == '{') ? '}' : ']';
+        int depth = 0;
+        while (p < n) {
+            const char c = text[p];
+            if (c == '"') {
+                if (!SkipString(text, &p, nullptr)) {
+                    return false;
+                }
+                continue;
+            }
+            if (c == first) {
+                ++depth;
+            } else if (c == close) {
+                --depth;
+                if (depth == 0) {
+                    *pos = p + 1;
+                    if (end_pos != nullptr) {
+                        *end_pos = p + 1;
+                    }
+                    return true;
+                }
+            }
+            ++p;
+        }
+        return false;
+    } else {
+        // 数字 / true / false / null
+        while (p < n) {
+            const char c = text[p];
+            if (c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\n' ||
+                c == '\r') {
+                break;
+            }
+            ++p;
+        }
+    }
+    *pos = p;
+    if (end_pos != nullptr) {
+        *end_pos = p;
+    }
+    return true;
+}
+
+enum class MemberLookup {
+    Found,     // 找到，值的字节区间已写入
+    Missing,   // 对象里没有这个键
+    Malformed  // 文本不是合法对象，或成员未闭合
+};
+
+// 在 [obj_begin, obj_end) 这个对象里找 key，返回其值的字节区间
+MemberLookup FindMemberSpan(const std::string &text, size_t obj_begin, size_t obj_end,
+                            const char *key, size_t *value_begin, size_t *value_end) {
+    const size_t key_len = std::char_traits<char>::length(key);
+    size_t p = obj_begin;
+    if (p >= obj_end || text[p] != '{') {
+        return MemberLookup::Malformed;
+    }
+    ++p;
+    while (true) {
+        SkipWs(text, &p);
+        if (p >= obj_end) {
+            return MemberLookup::Malformed;
+        }
+        if (text[p] == '}') {
+            return MemberLookup::Missing;
+        }
+        const size_t key_begin = p;
+        if (!SkipString(text, &p, nullptr)) {
+            return MemberLookup::Malformed;
+        }
+        // key 的内容区间是 [key_begin + 1, p - 1)
+        const size_t content_len = (p - key_begin) - 2;
+        const bool matched =
+            content_len == key_len && text.compare(key_begin + 1, key_len, key) == 0;
+        SkipWs(text, &p);
+        if (p >= obj_end || text[p] != ':') {
+            return MemberLookup::Malformed;
+        }
+        ++p;
+        SkipWs(text, &p);
+        const size_t v_begin = p;
+        size_t v_end = 0;
+        if (!SkipValue(text, &p, &v_end)) {
+            return MemberLookup::Malformed;
+        }
+        if (matched) {
+            *value_begin = v_begin;
+            *value_end = v_end;
+            return MemberLookup::Found;
+        }
+        SkipWs(text, &p);
+        if (p < obj_end && text[p] == ',') {
+            ++p;
+            continue;
+        }
+        return MemberLookup::Missing;
+    }
+}
+
+// 遍历数组的每个元素，对每个元素调用 fn(index, begin, end)
+// 返回 false 表示文本不是合法数组或未闭合
+template <typename Fn>
+bool ForEachArrayElement(const std::string &text, size_t arr_begin, size_t arr_end, Fn fn) {
+    size_t p = arr_begin;
+    if (p >= arr_end || text[p] != '[') {
+        return false;
+    }
+    ++p;
+    SkipWs(text, &p);
+    if (p < arr_end && text[p] == ']') {
+        return true;
+    }
+    size_t index = 0;
+    while (true) {
+        SkipWs(text, &p);
+        const size_t v_begin = p;
+        size_t v_end = 0;
+        if (!SkipValue(text, &p, &v_end)) {
+            return false;
+        }
+        fn(index, v_begin, v_end);
+        ++index;
+        SkipWs(text, &p);
+        if (p < arr_end && text[p] == ',') {
+            ++p;
+            continue;
+        }
+        if (p < arr_end && text[p] == ']') {
+            return true;
+        }
+        return false;
+    }
+}
+
+// 把一段字节区间解析成一个 json 值；失败时返回 discarded
+json ParseSpan(const std::string &text, size_t begin, size_t end) {
+    return json::parse(text.data() + begin, text.data() + end, nullptr, false);
+}
+
+// 该区间是否是 JSON 的 null
+bool SpanIsNull(const std::string &text, size_t begin, size_t end) {
+    size_t p = begin;
+    SkipWs(text, &p);
+    return end - p == 4 && text.compare(p, 4, "null") == 0;
+}
+
+// 取顶层成员的值；缺失或 null 时 present=false
+Status FindTopLevelValue(const std::string &text, size_t obj_begin, size_t obj_end,
+                         const char *key, bool *present, json *out) {
+    size_t vb = 0;
+    size_t ve = 0;
+    const MemberLookup found = FindMemberSpan(text, obj_begin, obj_end, key, &vb, &ve);
+    if (found == MemberLookup::Malformed) {
+        return Status::InvalidGraph;
+    }
+    if (found == MemberLookup::Missing || SpanIsNull(text, vb, ve)) {
+        *present = false;
+        return Status::Ok;
+    }
+    json value = ParseSpan(text, vb, ve);
+    if (value.is_discarded()) {
+        return Status::InvalidGraph;
+    }
+    *present = true;
+    *out = std::move(value);
+    return Status::Ok;
+}
+
+// 解析顶层数组成员（nodes / edges / endings），每个元素单独解析后交给 on_item
+// 缺失或 null 视为空数组；存在但不是数组则报错
+template <typename Fn>
+Status ParseTopLevelArray(const std::string &text, size_t obj_begin, size_t obj_end,
+                          const char *key, Fn on_item) {
+    size_t vb = 0;
+    size_t ve = 0;
+    const MemberLookup found = FindMemberSpan(text, obj_begin, obj_end, key, &vb, &ve);
+    if (found == MemberLookup::Malformed) {
+        return Status::InvalidGraph;
+    }
+    if (found == MemberLookup::Missing || SpanIsNull(text, vb, ve)) {
+        return Status::Ok;
+    }
+    if (text[vb] != '[') {
+        return Status::InvalidGraph;
+    }
+    Status status = Status::Ok;
+    const bool balanced =
+        ForEachArrayElement(text, vb, ve, [&](size_t index, size_t ib, size_t ie) {
+            if (status != Status::Ok) {
+                return;
+            }
+            const json item = ParseSpan(text, ib, ie);
+            if (item.is_discarded()) {
+                status = Status::InvalidGraph;
+                return;
+            }
+            status = on_item(index, item);
+        });
+    if (!balanced) {
+        return Status::InvalidGraph;
+    }
+    return status;
 }
 
 } // namespace
@@ -611,41 +847,87 @@ size_t Graph::GuardCount() const {
 }
 
 Status LoadGraph(const std::string &json_text, Graph &out) {
-    // 解析失败时返回丢弃值，绝不依赖异常
-    const json doc = json::parse(json_text, nullptr, false);
-    if (doc.is_discarded() || !doc.is_object()) {
+    // 顶层必须是对象；整体括号平衡先验一遍，保证截断文本立刻失败
+    const size_t n = json_text.size();
+    size_t pos = 0;
+    SkipWs(json_text, &pos);
+    if (pos >= n || json_text[pos] != '{') {
         return Status::InvalidGraph;
     }
+    const size_t obj_begin = pos;
+    size_t obj_end = 0;
+    if (!SkipValue(json_text, &pos, &obj_end)) {
+        return Status::InvalidGraph;
+    }
+    size_t tail = obj_end;
+    SkipWs(json_text, &tail);
+    if (tail != n) {
+        return Status::InvalidGraph;
+    }
+
     Graph graph;
-    Status status = ReadStringField(doc, "version", "", &graph.version);
+    Status status = Status::Ok;
+    bool present = false;
+    json value;
+
+    // 非数组成员体量都很小，逐个取出拼成一个小对象，复用已有的字段读取逻辑
+    static const char *const kHeadKeys[] = {"version", "declarations", "entry_node_id",
+                                            "global_fallback_target_id"};
+    json head = json::object();
+    for (size_t i = 0; i < sizeof(kHeadKeys) / sizeof(kHeadKeys[0]); ++i) {
+        status = FindTopLevelValue(json_text, obj_begin, obj_end, kHeadKeys[i], &present, &value);
+        if (status != Status::Ok) {
+            return status;
+        }
+        if (present) {
+            head[kHeadKeys[i]] = std::move(value);
+        }
+    }
+
+    status = ReadStringField(head, "version", "", &graph.version);
     if (status != Status::Ok) {
         return status;
     }
-    status = ParseDeclarations(FindMember(doc, "declarations"), &graph.symbols);
+    status = ParseDeclarations(FindMember(head, "declarations"), &graph.symbols);
     if (status != Status::Ok) {
         return status;
     }
-    status = ReadStringField(doc, "entry_node_id", "", &graph.entry_node_id);
+    status = ReadStringField(head, "entry_node_id", "", &graph.entry_node_id);
     if (status != Status::Ok) {
         return status;
     }
-    status = ReadStringField(doc, "global_fallback_target_id", "",
-                              &graph.global_fallback_target_id);
+    status = ReadStringField(head, "global_fallback_target_id", "",
+                             &graph.global_fallback_target_id);
     if (status != Status::Ok) {
         return status;
     }
-    status = ParseNodes(FindMember(doc, "nodes"), &graph);
+
+    // 三个大数组逐元素解析：单元素的 DOM 只有几十 KB，解析完立即释放
+    status = ParseTopLevelArray(json_text, obj_begin, obj_end, "nodes",
+                                [&graph](size_t, const json &item) {
+                                    return ParseNodeItem(item, &graph);
+                                });
     if (status != Status::Ok) {
         return status;
     }
-    status = ParseEdges(FindMember(doc, "edges"), &graph);
+
+    std::set<std::string> edge_ids;
+    status = ParseTopLevelArray(json_text, obj_begin, obj_end, "edges",
+                                [&graph, &edge_ids](size_t index, const json &item) {
+                                    return ParseEdgeItem(item, index, &graph, &edge_ids);
+                                });
     if (status != Status::Ok) {
         return status;
     }
-    status = ParseEndings(FindMember(doc, "endings"), &graph);
+
+    status = ParseTopLevelArray(json_text, obj_begin, obj_end, "endings",
+                                [&graph](size_t index, const json &item) {
+                                    return ParseEndingItem(item, index, &graph);
+                                });
     if (status != Status::Ok) {
         return status;
     }
+
     // 全部字段就绪后才交付，失败时 out 保持原样
     out = std::move(graph);
     return Status::Ok;

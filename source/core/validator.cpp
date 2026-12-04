@@ -5,6 +5,7 @@
 #include <queue>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -164,6 +165,95 @@ bool IsLiteralTrue(const Guard *guard) {
     return false;
 }
 
+// ===== 语义判等：识别"完全重复的边"需要比较条件树与效果 =====
+
+// 标量值判等：先比类型，再比该类型对应的字段
+bool ValuesEqual(const Value &a, const Value &b) {
+    if (a.type != b.type) {
+        return false;
+    }
+    if (a.type == Value::Type::Bool) {
+        return a.b == b.b;
+    }
+    if (a.type == Value::Type::Number) {
+        return a.num == b.num;
+    }
+    if (a.type == Value::Type::String) {
+        return a.str == b.str;
+    }
+    return true;  // Null
+}
+
+// 状态引用判等：命名空间、键与默认值都相同才算同一个引用
+bool StateRefsEqual(const StateRef &a, const StateRef &b) {
+    return a.ns == b.ns && a.key == b.key && ValuesEqual(a.default_value, b.default_value);
+}
+
+// 操作数判等：引用形态比引用，常量形态比常量
+bool OperandsEqual(const Operand &a, const Operand &b) {
+    if (a.is_ref != b.is_ref) {
+        return false;
+    }
+    if (a.is_ref) {
+        return StateRefsEqual(a.ref, b.ref);
+    }
+    return ValuesEqual(a.constant, b.constant);
+}
+
+// 条件树判等：结构、种类、运算符与操作数全部相同才算等价
+// 未知 kind 一律判为不等，宁可漏报也不误判成重复边
+bool GuardsEqual(const Guard *a, const Guard *b) {
+    if (a == nullptr || b == nullptr) {
+        return a == b;  // 同为无条件真
+    }
+    if (a->kind != b->kind) {
+        return false;
+    }
+    if (a->kind == "and" || a->kind == "or") {
+        if (a->children.size() != b->children.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < a->children.size(); ++i) {
+            if (!GuardsEqual(a->children[i], b->children[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (a->kind == "not") {
+        return GuardsEqual(a->child, b->child);
+    }
+    if (a->kind == "cmp") {
+        return StateRefsEqual(a->left, b->left) && a->cmp == b->cmp &&
+               OperandsEqual(a->right, b->right);
+    }
+    if (a->kind == "contains") {
+        return StateRefsEqual(a->collection, b->collection) && OperandsEqual(a->item, b->item);
+    }
+    return false;
+}
+
+// 效果列表判等：逐条比 op、键与值
+bool EffectsEqual(const std::vector<Effect> &a, const std::vector<Effect> &b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].op != b[i].op || a[i].key != b[i].key ||
+            !ValuesEqual(a[i].value, b[i].value)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 两条边在"同源同目标同模式同优先级"前提下是否语义完全一致
+bool EdgesSemanticallyEqual(const Edge &a, const Edge &b) {
+    return a.label == b.label && a.locked_hint == b.locked_hint &&
+           GuardsEqual(a.guard, b.guard) && GuardsEqual(a.visibility_guard, b.visibility_guard) &&
+           EffectsEqual(a.effects, b.effects);
+}
+
 // BFS 求可达节点集合：沿出边与节点兜底目标展开
 std::set<std::string> BfsReachable(const Graph &graph) {
     std::set<std::string> visited;
@@ -295,6 +385,131 @@ void CheckRouters(const Graph &graph, ValidationReport *report) {
     }
 }
 
+// 阶段四：同一节点上"恒真"的 auto 边只能有一条
+// 排序键是 (-priority, decl_index)，多条恒真 auto 边里只有声明最早的一条会被消费，
+// 其余永远走不到——这是静默失效，运行时不报错，只能在静态校验阶段拦住。
+//
+// 严重度按"这些边是否真的参与决策"区分：
+// - 节点没有任何 choice 边：auto 直接决定去向，多条恒真边是实打实的路由错误
+// - 节点有 choice 边：会先挂起等玩家选择，auto 扇出只在全部选项都不可见时才触发，
+//   属于冗余死边，降为告警
+void CheckAutoDeterminism(const Graph &graph, ValidationReport *report) {
+    for (std::map<std::string, Node>::const_iterator it = graph.nodes.begin();
+         it != graph.nodes.end(); ++it) {
+        const std::vector<const Edge *> outgoing = OutgoingEdges(graph, it->second.id);
+        std::vector<const Edge *> unconditional;
+        bool has_choice = false;
+        for (size_t i = 0; i < outgoing.size(); ++i) {
+            const Edge *edge = outgoing[i];
+            if (edge->mode == "choice") {
+                has_choice = true;
+                continue;
+            }
+            if (edge->mode == "auto" && IsLiteralTrue(edge->guard)) {
+                unconditional.push_back(edge);
+            }
+        }
+        if (unconditional.size() < 2) {
+            continue;
+        }
+        // detail 写明胜出者与死边数量，方便作者直接定位要删哪几条
+        const std::string detail = "kept=" + unconditional[0]->id + " dead=" +
+                                   std::to_string(unconditional.size() - 1);
+        if (has_choice) {
+            report->AddWarning("MULTIPLE_UNCONDITIONAL_AUTO", it->second.id, detail);
+        } else {
+            report->AddError("MULTIPLE_UNCONDITIONAL_AUTO", it->second.id, detail);
+        }
+    }
+}
+
+// 阶段四：同一节点上的选项文案不应重复
+// 重复文案会让菜单出现两条一模一样的选项。理论上"故意同名但去向不同"是合法设计，
+// 所以只报告警，由作者确认是有意为之还是转换器把一个选项拆成了两条边
+void CheckChoiceLabels(const Graph &graph, ValidationReport *report) {
+    for (std::map<std::string, Node>::const_iterator it = graph.nodes.begin();
+         it != graph.nodes.end(); ++it) {
+        const std::vector<const Edge *> outgoing = OutgoingEdges(graph, it->second.id);
+        std::map<std::string, int> counts;
+        for (size_t i = 0; i < outgoing.size(); ++i) {
+            const Edge *edge = outgoing[i];
+            // 空文案已由 CHOICE_MISSING_LABEL 单独报错，这里不重复计
+            if (edge->mode == "choice" && !edge->label.empty()) {
+                counts[edge->label] += 1;
+            }
+        }
+        for (std::map<std::string, int>::const_iterator c = counts.begin();
+             c != counts.end(); ++c) {
+            if (c->second > 1) {
+                report->AddWarning("DUPLICATE_CHOICE_LABEL", it->second.id,
+                                   c->first + " x" + std::to_string(c->second));
+            }
+        }
+    }
+}
+
+// 阶段四：完全重复的边
+// 功能上先声明者胜出、不影响正确性，但会虚增边数、拖慢加载，并让"为什么走这条"难以追查
+void CheckDuplicateEdges(const Graph &graph, ValidationReport *report) {
+    // 先按 (source, target, mode, priority) 分桶，桶内再比条件与效果，避免 O(E²) 全量两两比较
+    typedef std::tuple<std::string, std::string, std::string, int> BucketKey;
+    std::map<BucketKey, std::vector<size_t> > buckets;
+    for (size_t i = 0; i < graph.edges.size(); ++i) {
+        const Edge &edge = graph.edges[i];
+        buckets[BucketKey(edge.source_id, edge.target_id, edge.mode, edge.priority)].push_back(i);
+    }
+    for (std::map<BucketKey, std::vector<size_t> >::const_iterator b = buckets.begin();
+         b != buckets.end(); ++b) {
+        const std::vector<size_t> &group = b->second;
+        if (group.size() < 2) {
+            continue;
+        }
+        for (size_t i = 1; i < group.size(); ++i) {
+            for (size_t j = 0; j < i; ++j) {
+                if (EdgesSemanticallyEqual(graph.edges[group[j]], graph.edges[group[i]])) {
+                    // detail 指向保留的那条，作者只需删掉 subject
+                    report->AddWarning("DUPLICATE_EDGE", graph.edges[group[i]].id,
+                                       graph.edges[group[j]].id);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+// 阶段四：被锁住的选项必须给出锁定原因
+// guard 可能为假时该选项对玩家可见但不可选，没有 locked_hint 就只剩一个点不动的灰条
+void CheckLockedHints(const Graph &graph, ValidationReport *report) {
+    for (size_t i = 0; i < graph.edges.size(); ++i) {
+        const Edge &edge = graph.edges[i];
+        if (edge.mode != "choice") {
+            continue;
+        }
+        if (IsLiteralTrue(edge.guard)) {
+            continue;  // 永不锁定，不需要提示
+        }
+        if (edge.locked_hint.empty()) {
+            report->AddWarning("LOCKED_WITHOUT_HINT", edge.id, edge.label);
+        }
+    }
+}
+
+// 阶段四：指回入口节点的边
+// entry_node_id 是流程起点，运行中回到起点意味着流程重开。转换器常用"把无出口的
+// 节点重连到入口"来兜底，这会在入口处形成死循环，玩家永远走不到结局。
+// 静态上无法断言一定走不到结局（别的分支可能通），所以只告警，detail 给出回边的来源。
+void CheckEntryCycle(const Graph &graph, ValidationReport *report) {
+    if (graph.entry_node_id.empty()) {
+        return;
+    }
+    for (size_t i = 0; i < graph.edges.size(); ++i) {
+        const Edge &edge = graph.edges[i];
+        if (edge.target_id == graph.entry_node_id) {
+            report->AddWarning("ENTRY_NODE_CYCLE", edge.id, edge.source_id);
+        }
+    }
+}
+
 } // namespace
 
 bool ValidationReport::HasError() const {
@@ -341,5 +556,11 @@ ValidationReport ValidateGraph(const Graph &graph) {
     CheckReachability(graph, &report);
     // 第三段：router 的分流确定性
     CheckRouters(graph, &report);
+    // 第四段：出边确定性与选项可玩性（结构合法但玩家会直接看到/踩到的问题）
+    CheckAutoDeterminism(graph, &report);
+    CheckChoiceLabels(graph, &report);
+    CheckDuplicateEdges(graph, &report);
+    CheckLockedHints(graph, &report);
+    CheckEntryCycle(graph, &report);
     return report;
 }

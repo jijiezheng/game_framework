@@ -13,7 +13,8 @@ struct ValidationIssue {
     bool error;  // true 表示阻断级错误，false 表示告警
 };
 
-// 校验报告：issues 按检查顺序排列（入口引用 → 可达性 → 分流确定性）
+// 校验报告：issues 按检查顺序排列
+// 顺序：入口引用 → 可达性 → 分流确定性 → 出边确定性与选项可玩性
 struct ValidationReport {
     std::vector<ValidationIssue> issues;
 

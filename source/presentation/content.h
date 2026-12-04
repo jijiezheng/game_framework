@@ -1,0 +1,424 @@
+// content.h —— v3.1 content 载荷解析（表现层专用）
+//
+// 核心层把 content 当不透明字符串透传；这里才把它解析为演出指令。
+// 约定：未声明的字段表示"保持现状 / 不触发"，因此每个可选块都带 present 标记。
+//
+// 本框架是全新设计，解析器只接受 v3.1 契约；未知字段一律忽略，
+// 不做任何旧结构的探测或回退映射。把旧脚本转换成契约形状是迁移器的职责。
+#pragma once
+#include <json.hpp>
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+#include "cue.h"
+
+namespace presentation {
+
+struct TransitionSpec {
+    std::string type;
+    int duration_ms = 0;
+    bool present = false;
+};
+
+struct BackgroundSpec {
+    std::string asset_id;
+    TransitionSpec transition;
+    bool present = false;
+};
+
+struct CharacterSpec {
+    std::string slot;
+    std::string actor_id;
+    std::string appearance_id;
+    std::string motion;
+    bool dimmed = false;
+};
+
+struct ScreenEffectSpec {
+    std::string type;
+    std::string color;
+    int duration_ms = 0;
+    std::string timing;
+};
+
+struct SceneView {
+    BackgroundSpec background;
+    std::string cg_asset_id;
+    bool cg_present = false;
+    std::vector<CharacterSpec> characters;
+    std::vector<ScreenEffectSpec> screen_effects;
+};
+
+struct BgmSpec {
+    std::string policy;
+    std::string asset_id;
+    int fade_ms = 0;
+    bool loop = true;
+    bool present = false;
+};
+
+struct VoiceSpec {
+    std::string asset_id;
+    std::string actor_id;
+    bool interrupt_previous = true;
+    bool present = false;
+};
+
+struct AudioView {
+    BgmSpec bgm;
+    VoiceSpec voice;
+    std::vector<SeCue> se_list;
+};
+
+struct VideoSpec {
+    std::string asset_id;
+    std::string mode;
+    bool skippable = false;
+    bool mute_bgm_while_playing = false;
+    bool present = false;
+};
+
+struct TitleCardSpec {
+    std::string text;
+    int duration_ms = 0;
+    bool skippable = false;
+    bool present = false;
+};
+
+struct MediaView {
+    VideoSpec video;
+    TitleCardSpec title_card;
+};
+
+struct DialogueView {
+    std::string speaker;
+    std::string speaker_id;
+    std::string text;
+    std::string pacing_type;
+    long long auto_delay_ms = -1;
+    bool present = false;
+};
+
+struct InteractionView {
+    std::string choice_style = "list";
+    std::string map_asset_id;
+    bool allow_skip = true;
+    bool allow_auto = true;
+    bool allow_history = true;
+    bool present = false;
+};
+
+struct SystemFlagsView {
+    bool save_enabled = true;
+    bool load_enabled = true;
+    bool save_present = false;
+    bool load_present = false;
+    std::vector<std::string> unlock_cg_ids;
+    std::vector<std::string> unlock_memory_ids;
+};
+
+struct ContentView {
+    bool valid = false;
+    SceneView scene;
+    AudioView audio;
+    MediaView media;
+    DialogueView dialogue;
+    InteractionView interaction;
+    SystemFlagsView system_flags;
+};
+
+namespace detail {
+
+using json = nlohmann::json;
+
+inline const json *member(const json &obj, const char *key) {
+    if (!obj.is_object()) {
+        return nullptr;
+    }
+    auto it = obj.find(key);
+    return it == obj.end() ? nullptr : &(*it);
+}
+
+inline std::string str(const json &obj, const char *key) {
+    const json *p = member(obj, key);
+    return (p != nullptr && p->is_string()) ? p->get<std::string>() : std::string();
+}
+
+inline int integer(const json &obj, const char *key, int fallback = 0) {
+    const json *p = member(obj, key);
+    if (p == nullptr) {
+        return fallback;
+    }
+    if (p->is_number_integer()) {
+        return static_cast<int>(p->get<long long>());
+    }
+    if (p->is_number_unsigned()) {
+        return static_cast<int>(p->get<unsigned long long>());
+    }
+    return fallback;
+}
+
+inline bool boolean(const json &obj, const char *key, bool fallback = false) {
+    const json *p = member(obj, key);
+    return (p != nullptr && p->is_boolean()) ? p->get<bool>() : fallback;
+}
+
+inline double number(const json &obj, const char *key, double fallback = 0.0) {
+    const json *p = member(obj, key);
+    return (p != nullptr && p->is_number()) ? p->get<double>() : fallback;
+}
+
+inline std::vector<std::string> stringArray(const json &root, const char *key) {
+    std::vector<std::string> out;
+    const json *p = member(root, key);
+    if (p == nullptr || !p->is_array()) {
+        return out;
+    }
+    for (size_t i = 0; i < p->size(); ++i) {
+        if ((*p)[i].is_string()) {
+            out.push_back((*p)[i].get<std::string>());
+        }
+    }
+    return out;
+}
+
+inline TransitionSpec parseTransition(const json &obj) {
+    TransitionSpec out;
+    const json *p = member(obj, "transition");
+    if (p == nullptr || !p->is_object()) {
+        return out;
+    }
+    out.present = true;
+    out.type = detail::str(*p, "type");
+    out.duration_ms = detail::integer(*p, "durationMs");
+    return out;
+}
+
+inline SceneView parseScene(const json &root) {
+    SceneView out;
+    const json *scene = member(root, "scene");
+    if (scene == nullptr || !scene->is_object()) {
+        return out;
+    }
+    const json *bg = member(*scene, "background");
+    if (bg != nullptr && bg->is_object()) {
+        out.background.present = true;
+        out.background.asset_id = detail::str(*bg, "assetId");
+        out.background.transition = parseTransition(*bg);
+    }
+    const json *cg = member(*scene, "cg");
+    if (cg != nullptr && cg->is_object()) {
+        out.cg_present = true;
+        out.cg_asset_id = detail::str(*cg, "assetId");
+    }
+    const json *chars = member(*scene, "characters");
+    if (chars != nullptr && chars->is_array()) {
+        for (size_t i = 0; i < chars->size(); ++i) {
+            const json &item = (*chars)[i];
+            if (!item.is_object()) {
+                continue;
+            }
+            CharacterSpec c;
+            c.slot = detail::str(item, "slot");
+            c.actor_id = detail::str(item, "actorId");
+            c.appearance_id = detail::str(item, "appearanceId");
+            c.motion = detail::str(item, "motion");
+            c.dimmed = detail::boolean(item, "dimmed");
+            out.characters.push_back(c);
+        }
+    }
+    const json *effects = member(*scene, "screenEffects");
+    if (effects != nullptr && effects->is_array()) {
+        for (size_t i = 0; i < effects->size(); ++i) {
+            const json &item = (*effects)[i];
+            if (!item.is_object()) {
+                continue;
+            }
+            ScreenEffectSpec e;
+            e.type = detail::str(item, "type");
+            e.color = detail::str(item, "color");
+            e.duration_ms = detail::integer(item, "durationMs");
+            e.timing = detail::str(item, "timing");
+            out.screen_effects.push_back(e);
+        }
+    }
+    return out;
+}
+
+inline SeTriggerMode parseSeMode(const std::string &text) {
+    if (text == "immediate") {
+        return SeTriggerMode::Immediate;
+    }
+    if (text == "after_ms") {
+        return SeTriggerMode::AfterMs;
+    }
+    if (text == "at_char") {
+        return SeTriggerMode::AtChar;
+    }
+    return SeTriggerMode::Unknown;
+}
+
+inline SkipPolicy parseSkipPolicy(const std::string &text) {
+    if (text == "play_all") {
+        return SkipPolicy::PlayAll;
+    }
+    if (text == "play_last") {
+        return SkipPolicy::PlayLast;
+    }
+    return SkipPolicy::Skip;
+}
+
+inline SeCue parseSeCue(const json &item) {
+    SeCue cue;
+    cue.asset_id = detail::str(item, "assetId");
+    if (cue.asset_id.empty()) {
+        cue.asset_id = detail::str(item, "asset_id");
+    }
+    cue.volume = detail::number(item, "volume", 1.0);
+    cue.skip_policy = parseSkipPolicy(detail::str(item, "onSkipPolicy"));
+    const json *trigger = member(item, "trigger");
+    if (trigger != nullptr && trigger->is_object()) {
+        cue.mode = parseSeMode(detail::str(*trigger, "mode"));
+        const int index = detail::integer(*trigger, "charIndex");
+        cue.char_index = index > 0 ? static_cast<size_t>(index) : 0;
+        cue.after_ms = detail::integer(*trigger, "afterMs");
+    }
+    return cue;
+}
+
+inline AudioView parseAudio(const json &root) {
+    AudioView out;
+    const json *audio = member(root, "audio");
+    if (audio == nullptr || !audio->is_object()) {
+        return out;
+    }
+    const json *bgm = member(*audio, "bgm");
+    if (bgm != nullptr && bgm->is_object()) {
+        out.bgm.present = true;
+        out.bgm.policy = detail::str(*bgm, "policy");
+        out.bgm.asset_id = detail::str(*bgm, "assetId");
+        out.bgm.fade_ms = detail::integer(*bgm, "fadeMs");
+        out.bgm.loop = detail::boolean(*bgm, "loop", true);
+    }
+    const json *voice = member(*audio, "voice");
+    if (voice != nullptr && voice->is_object()) {
+        out.voice.present = true;
+        out.voice.asset_id = detail::str(*voice, "assetId");
+        out.voice.actor_id = detail::str(*voice, "actorId");
+        out.voice.interrupt_previous = detail::boolean(*voice, "interruptPrevious", true);
+    }
+    const json *list = member(*audio, "seList");
+    if (list != nullptr && list->is_array()) {
+        for (size_t i = 0; i < list->size(); ++i) {
+            if ((*list)[i].is_object()) {
+                out.se_list.push_back(parseSeCue((*list)[i]));
+            }
+        }
+    }
+    return out;
+}
+
+inline MediaView parseMedia(const json &root) {
+    MediaView out;
+    const json *media = member(root, "media");
+    if (media == nullptr || !media->is_object()) {
+        return out;
+    }
+    const json *video = member(*media, "video");
+    if (video != nullptr && video->is_object()) {
+        out.video.present = true;
+        out.video.asset_id = detail::str(*video, "assetId");
+        out.video.mode = detail::str(*video, "mode");
+        out.video.skippable = detail::boolean(*video, "skippable");
+        out.video.mute_bgm_while_playing = detail::boolean(*video, "muteBgmWhilePlaying");
+    }
+    const json *card = member(*media, "titleCard");
+    if (card != nullptr && card->is_object()) {
+        out.title_card.present = true;
+        out.title_card.text = detail::str(*card, "text");
+        out.title_card.duration_ms = detail::integer(*card, "durationMs");
+        out.title_card.skippable = detail::boolean(*card, "skippable");
+    }
+    return out;
+}
+
+inline DialogueView parseDialogue(const json &root) {
+    DialogueView out;
+    const json *dialogue = member(root, "dialogue");
+    if (dialogue != nullptr && dialogue->is_object()) {
+        out.present = true;
+        out.speaker = detail::str(*dialogue, "speaker");
+        out.speaker_id = detail::str(*dialogue, "speakerId");
+        out.text = detail::str(*dialogue, "text");
+        const json *pacing = member(*dialogue, "pacing");
+        if (pacing != nullptr && pacing->is_object()) {
+            out.pacing_type = detail::str(*pacing, "type");
+            const json *delay = member(*pacing, "autoDelayMs");
+            if (delay != nullptr && delay->is_number()) {
+                out.auto_delay_ms = static_cast<long long>(delay->get<double>());
+            }
+        }
+        return out;
+    }
+    // 没有 dialogue 对象就是没有对白指令，不从其它字段推断
+    return out;
+}
+
+inline InteractionView parseInteraction(const json &root) {
+    InteractionView out;
+    const json *interaction = member(root, "interaction");
+    if (interaction == nullptr || !interaction->is_object()) {
+        return out;
+    }
+    out.present = true;
+    out.choice_style = detail::str(*interaction, "choiceStyle");
+    if (out.choice_style.empty()) {
+        out.choice_style = "list";
+    }
+    out.map_asset_id = detail::str(*interaction, "mapAssetId");
+    out.allow_skip = detail::boolean(*interaction, "allowSkip", true);
+    out.allow_auto = detail::boolean(*interaction, "allowAuto", true);
+    out.allow_history = detail::boolean(*interaction, "allowHistory", true);
+    return out;
+}
+
+inline SystemFlagsView parseSystemFlags(const json &root) {
+    SystemFlagsView out;
+    const json *flags = member(root, "systemFlags");
+    if (flags == nullptr || !flags->is_object()) {
+        return out;
+    }
+    out.save_present = detail::member(*flags, "saveEnabled") != nullptr;
+    out.load_present = detail::member(*flags, "loadEnabled") != nullptr;
+    out.save_enabled = detail::boolean(*flags, "saveEnabled", true);
+    out.load_enabled = detail::boolean(*flags, "loadEnabled", true);
+    out.unlock_cg_ids = detail::stringArray(*flags, "unlockCgIds");
+    out.unlock_memory_ids = detail::stringArray(*flags, "unlockMemoryIds");
+    return out;
+}
+
+} // namespace detail
+
+// 解析失败返回 valid=false 的空视图；不抛异常，坏数据不会打断状态机。
+inline ContentView parseContent(const std::string &raw) {
+    ContentView view;
+    if (raw.empty()) {
+        return view;
+    }
+    const nlohmann::json doc = nlohmann::json::parse(raw, nullptr, false);
+    if (doc.is_discarded() || !doc.is_object()) {
+        return view;
+    }
+    view.valid = true;
+    view.scene = detail::parseScene(doc);
+    view.audio = detail::parseAudio(doc);
+    view.media = detail::parseMedia(doc);
+    view.dialogue = detail::parseDialogue(doc);
+    view.interaction = detail::parseInteraction(doc);
+    view.system_flags = detail::parseSystemFlags(doc);
+    return view;
+}
+
+} // namespace presentation

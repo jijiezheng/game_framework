@@ -375,6 +375,9 @@ TEST(validator_unreachable_node_warning) {
     CHECK(!report.HasError());
 }
 
+// 只有条件出边的 router 缺兜底才告警，无条件 auto 边的 router 不告警
+// 注意：进入两个 router 的边用 choice 模式，避免 n_start 上出现两条恒真 auto 边
+// （那种形态会被 MULTIPLE_UNCONDITIONAL_AUTO 拦下，与本用例要验证的东西无关）
 TEST(validator_router_without_fallback_warning) {
     const char *doc = R"json({
       "entry_node_id": "n_start",
@@ -401,7 +404,8 @@ TEST(validator_router_without_fallback_warning) {
           }
         },
         { "id": "e_3", "source_id": "n_unconditional", "target_id": "n_end", "mode": "auto" },
-        { "id": "e_4", "source_id": "n_start", "target_id": "n_unconditional", "mode": "auto" }
+        { "id": "e_4", "source_id": "n_start", "target_id": "n_unconditional", "mode": "choice",
+          "label": "去无条件路由" }
       ]
     })json";
     Graph graph;
@@ -700,4 +704,407 @@ TEST(validator_rejects_unknown_guard_kind) {
         CHECK(unnamed->subject == "e_unnamed");
     }
     CHECK(report.HasError());
+}
+
+// ===== 阶段四：出边确定性与选项可玩性 =====
+
+// 同一节点上多条恒真 auto 边：排序键 (-priority, decl_index) 只让声明最早的一条生效，
+// 其余永远走不到。节点没有 choice 边时 auto 直接决定去向，属于阻断级缺陷
+TEST(validator_multiple_unconditional_auto_error) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "nodes": [
+        { "id": "n_start", "kind": "presentation", "content": {} },
+        { "id": "n_a", "kind": "presentation", "content": {} },
+        { "id": "n_b", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_to_a", "source_id": "n_start", "target_id": "n_a", "mode": "auto" },
+        { "id": "e_to_b", "source_id": "n_start", "target_id": "n_b", "mode": "auto" },
+        { "id": "e_a_end", "source_id": "n_a", "target_id": "n_end", "mode": "auto" },
+        { "id": "e_b_end", "source_id": "n_b", "target_id": "n_end", "mode": "auto" }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+
+    const ValidationReport report = ValidateGraph(graph);
+    CHECK(CountIssues(report, "MULTIPLE_UNCONDITIONAL_AUTO") == 1);
+    const ValidationIssue *issue = FindIssue(report, "MULTIPLE_UNCONDITIONAL_AUTO");
+    CHECK(issue != nullptr);
+    if (issue != nullptr) {
+        // 阻断级：静默死边属于结构性缺陷，不能只告警
+        CHECK(issue->error);
+        CHECK(issue->subject == "n_start");
+        // detail 指明保留哪条、废掉几条，作者据此直接删边
+        CHECK(issue->detail == "kept=e_to_a dead=1");
+    }
+    CHECK(report.HasError());
+}
+
+// 恒真条件与无条件条件等价：{"kind":"and","children":[]} 也视为恒真
+TEST(validator_multiple_unconditional_auto_counts_literal_true) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "nodes": [
+        { "id": "n_start", "kind": "presentation", "content": {} },
+        { "id": "n_a", "kind": "presentation", "content": {} },
+        { "id": "n_b", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_to_a", "source_id": "n_start", "target_id": "n_a", "mode": "auto" },
+        { "id": "e_to_b", "source_id": "n_start", "target_id": "n_b", "mode": "auto",
+          "guard": { "id": "g_true", "kind": "and", "children": [] } },
+        { "id": "e_a_end", "source_id": "n_a", "target_id": "n_end", "mode": "auto" },
+        { "id": "e_b_end", "source_id": "n_b", "target_id": "n_end", "mode": "auto" }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+
+    const ValidationReport report = ValidateGraph(graph);
+    CHECK(CountIssues(report, "MULTIPLE_UNCONDITIONAL_AUTO") == 1);
+}
+
+// 节点有 choice 边时降为告警：它会先挂起等玩家选择，auto 扇出只在
+// 全部选项都不可见时才会触发，属于冗余死边而不是当前可见的路由错误
+TEST(validator_multiple_unconditional_auto_warns_when_choices_exist) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "nodes": [
+        { "id": "n_start", "kind": "presentation", "content": {} },
+        { "id": "n_a", "kind": "presentation", "content": {} },
+        { "id": "n_b", "kind": "presentation", "content": {} },
+        { "id": "n_c", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_to_c", "source_id": "n_start", "target_id": "n_c", "mode": "choice",
+          "label": "选择 C" },
+        { "id": "e_to_a", "source_id": "n_start", "target_id": "n_a", "mode": "auto" },
+        { "id": "e_to_b", "source_id": "n_start", "target_id": "n_b", "mode": "auto" },
+        { "id": "e_a_end", "source_id": "n_a", "target_id": "n_end", "mode": "auto" },
+        { "id": "e_b_end", "source_id": "n_b", "target_id": "n_end", "mode": "auto" },
+        { "id": "e_c_end", "source_id": "n_c", "target_id": "n_end", "mode": "auto" }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+
+    const ValidationReport report = ValidateGraph(graph);
+    CHECK(CountIssues(report, "MULTIPLE_UNCONDITIONAL_AUTO") == 1);
+    const ValidationIssue *issue = FindIssue(report, "MULTIPLE_UNCONDITIONAL_AUTO");
+    CHECK(issue != nullptr);
+    if (issue != nullptr) {
+        CHECK(!issue->error);
+        CHECK(issue->subject == "n_start");
+    }
+    CHECK(!report.HasError());
+}
+
+// 只有一条恒真 auto 边时不算缺陷：这是最常见的正常形态
+TEST(validator_single_unconditional_auto_is_fine) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "declarations": { "flags": ["flag_a"] },
+      "nodes": [
+        { "id": "n_start", "kind": "router", "content": {} },
+        { "id": "n_a", "kind": "presentation", "content": {} },
+        { "id": "n_b", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_to_a", "source_id": "n_start", "target_id": "n_a", "mode": "auto",
+          "guard": { "id": "g_a", "kind": "cmp",
+                     "left": { "ns": "flag", "key": "flag_a" },
+                     "op": "eq", "right": { "value": true } } },
+        { "id": "e_to_b", "source_id": "n_start", "target_id": "n_b", "mode": "auto" },
+        { "id": "e_a_end", "source_id": "n_a", "target_id": "n_end", "mode": "auto" },
+        { "id": "e_b_end", "source_id": "n_b", "target_id": "n_end", "mode": "auto" }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+
+    const ValidationReport report = ValidateGraph(graph);
+    CHECK(CountIssues(report, "MULTIPLE_UNCONDITIONAL_AUTO") == 0);
+}
+
+// 同一节点出现两条同名选项：菜单里会有两条一模一样的条目
+// 只报告警——"故意同名、去向不同"是合法设计，由作者确认
+TEST(validator_duplicate_choice_label_warning) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "nodes": [
+        { "id": "n_start", "kind": "presentation", "content": {} },
+        { "id": "n_a", "kind": "presentation", "content": {} },
+        { "id": "n_b", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_a", "source_id": "n_start", "target_id": "n_a", "mode": "choice",
+          "label": "寻找筱原惠" },
+        { "id": "e_b", "source_id": "n_start", "target_id": "n_b", "mode": "choice",
+          "label": "寻找筱原惠" },
+        { "id": "e_a_end", "source_id": "n_a", "target_id": "n_end", "mode": "auto" },
+        { "id": "e_b_end", "source_id": "n_b", "target_id": "n_end", "mode": "auto" }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+
+    const ValidationReport report = ValidateGraph(graph);
+    CHECK(CountIssues(report, "DUPLICATE_CHOICE_LABEL") == 1);
+    const ValidationIssue *issue = FindIssue(report, "DUPLICATE_CHOICE_LABEL");
+    CHECK(issue != nullptr);
+    if (issue != nullptr) {
+        CHECK(!issue->error);
+        CHECK(issue->subject == "n_start");
+        CHECK(issue->detail == "寻找筱原惠 x2");
+    }
+    CHECK(!report.HasError());
+}
+
+// 不同节点上的同名选项互不影响
+TEST(validator_duplicate_choice_label_is_per_node) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "nodes": [
+        { "id": "n_start", "kind": "presentation", "content": {} },
+        { "id": "n_a", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_a", "source_id": "n_start", "target_id": "n_a", "mode": "choice",
+          "label": "继续" },
+        { "id": "e_a_end", "source_id": "n_a", "target_id": "n_end", "mode": "choice",
+          "label": "继续" }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+
+    const ValidationReport report = ValidateGraph(graph);
+    CHECK(CountIssues(report, "DUPLICATE_CHOICE_LABEL") == 0);
+}
+
+// 完全重复的边：同源同目标同模式同优先级，且条件与效果也一致
+TEST(validator_duplicate_edge_warning) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "declarations": { "flags": ["flag_a"] },
+      "nodes": [
+        { "id": "n_start", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_1", "source_id": "n_start", "target_id": "n_end", "mode": "auto",
+          "guard": { "id": "g_1", "kind": "cmp",
+                     "left": { "ns": "flag", "key": "flag_a" },
+                     "op": "eq", "right": { "value": true } } },
+        { "id": "e_2", "source_id": "n_start", "target_id": "n_end", "mode": "auto",
+          "guard": { "id": "g_2", "kind": "cmp",
+                     "left": { "ns": "flag", "key": "flag_a" },
+                     "op": "eq", "right": { "value": true } } }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+
+    const ValidationReport report = ValidateGraph(graph);
+    CHECK(CountIssues(report, "DUPLICATE_EDGE") == 1);
+    const ValidationIssue *issue = FindIssue(report, "DUPLICATE_EDGE");
+    CHECK(issue != nullptr);
+    if (issue != nullptr) {
+        // 功能上无害，只告警；detail 指向被保留的那条
+        CHECK(!issue->error);
+        CHECK(issue->subject == "e_2");
+        CHECK(issue->detail == "e_1");
+    }
+    CHECK(!report.HasError());
+}
+
+// 条件不同就不是重复边：条件树判等必须逐字段比较，不能只看结构大小
+TEST(validator_duplicate_edge_requires_equal_guards) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "declarations": { "flags": ["flag_a", "flag_b"] },
+      "nodes": [
+        { "id": "n_start", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_1", "source_id": "n_start", "target_id": "n_end", "mode": "auto",
+          "guard": { "id": "g_1", "kind": "cmp",
+                     "left": { "ns": "flag", "key": "flag_a" },
+                     "op": "eq", "right": { "value": true } } },
+        { "id": "e_2", "source_id": "n_start", "target_id": "n_end", "mode": "auto",
+          "guard": { "id": "g_2", "kind": "cmp",
+                     "left": { "ns": "flag", "key": "flag_b" },
+                     "op": "eq", "right": { "value": true } } },
+        { "id": "e_3", "source_id": "n_start", "target_id": "n_end", "mode": "auto",
+          "guard": { "id": "g_3", "kind": "cmp",
+                     "left": { "ns": "flag", "key": "flag_a" },
+                     "op": "ne", "right": { "value": true } } }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+
+    const ValidationReport report = ValidateGraph(graph);
+    // 三条边的条件两两不同，都不算重复
+    CHECK(CountIssues(report, "DUPLICATE_EDGE") == 0);
+}
+
+// 效果不同就不是重复边：沿边应用的状态变更属于边的语义
+TEST(validator_duplicate_edge_requires_equal_effects) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "declarations": { "vars": { "counter": 0 } },
+      "nodes": [
+        { "id": "n_start", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_1", "source_id": "n_start", "target_id": "n_end", "mode": "auto",
+          "effects": [ { "op": "add_var", "key": "counter", "value": 1 } ] },
+        { "id": "e_2", "source_id": "n_start", "target_id": "n_end", "mode": "auto",
+          "effects": [ { "op": "add_var", "key": "counter", "value": 2 } ] }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+
+    const ValidationReport report = ValidateGraph(graph);
+    CHECK(CountIssues(report, "DUPLICATE_EDGE") == 0);
+}
+
+// 可能被锁住的选项必须写 locked_hint，否则玩家看到点不动的灰条却不知为何
+TEST(validator_locked_without_hint_warning) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "declarations": { "flags": ["flag_a"] },
+      "nodes": [
+        { "id": "n_start", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_locked", "source_id": "n_start", "target_id": "n_end", "mode": "choice",
+          "label": "寻找筱原惠",
+          "guard": { "id": "g_1", "kind": "cmp",
+                     "left": { "ns": "flag", "key": "flag_a" },
+                     "op": "eq", "right": { "value": true } } },
+        { "id": "e_hinted", "source_id": "n_start", "target_id": "n_end", "mode": "choice",
+          "label": "寻找伊吹凉子", "locked_hint": "好感度不足",
+          "guard": { "id": "g_2", "kind": "cmp",
+                     "left": { "ns": "flag", "key": "flag_a" },
+                     "op": "ne", "right": { "value": true } } },
+        { "id": "e_free", "source_id": "n_start", "target_id": "n_end", "mode": "choice",
+          "label": "回家" }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+
+    const ValidationReport report = ValidateGraph(graph);
+    // 只有"有条件且没写提示"的那条告警；恒真与无条件选项永不锁定，不需要提示
+    CHECK(CountIssues(report, "LOCKED_WITHOUT_HINT") == 1);
+    const ValidationIssue *issue = FindIssue(report, "LOCKED_WITHOUT_HINT");
+    CHECK(issue != nullptr);
+    if (issue != nullptr) {
+        CHECK(!issue->error);
+        CHECK(issue->subject == "e_locked");
+        CHECK(issue->detail == "寻找筱原惠");
+    }
+    CHECK(!report.HasError());
+}
+
+// auto 边不受 locked_hint 约束：它不会出现在选项列表里
+TEST(validator_locked_without_hint_ignores_auto_edges) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "declarations": { "flags": ["flag_a"] },
+      "nodes": [
+        { "id": "n_start", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_auto", "source_id": "n_start", "target_id": "n_end", "mode": "auto",
+          "guard": { "id": "g_1", "kind": "cmp",
+                     "left": { "ns": "flag", "key": "flag_a" },
+                     "op": "eq", "right": { "value": true } } }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+
+    const ValidationReport report = ValidateGraph(graph);
+    CHECK(CountIssues(report, "LOCKED_WITHOUT_HINT") == 0);
+}
+
+// 指回入口节点的边：运行中回到起点等于流程重开，几乎总是转换器的兜底重连造成的
+TEST(validator_entry_cycle_warning) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "nodes": [
+        { "id": "n_start", "kind": "presentation", "content": {} },
+        { "id": "n_mid", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_go", "source_id": "n_start", "target_id": "n_mid", "mode": "auto" },
+        { "id": "e_back", "source_id": "n_mid", "target_id": "n_start", "mode": "auto" },
+        { "id": "e_fin", "source_id": "n_mid", "target_id": "n_end", "mode": "auto",
+          "priority": -1 }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+
+    const ValidationReport report = ValidateGraph(graph);
+    CHECK(CountIssues(report, "ENTRY_NODE_CYCLE") == 1);
+    const ValidationIssue *issue = FindIssue(report, "ENTRY_NODE_CYCLE");
+    CHECK(issue != nullptr);
+    if (issue != nullptr) {
+        // 只告警：别的分支可能通向结局，静态上不能断言一定死循环
+        CHECK(!issue->error);
+        CHECK(issue->subject == "e_back");
+        CHECK(issue->detail == "n_mid");
+    }
+}
+
+// 没有指回入口的边就不告警
+TEST(validator_no_entry_cycle_on_linear_graph) {
+    const char *doc = R"json({
+      "version": "3.1",
+      "entry_node_id": "n_start",
+      "nodes": [
+        { "id": "n_start", "kind": "presentation", "content": {} },
+        { "id": "n_mid", "kind": "presentation", "content": {} },
+        { "id": "n_end", "kind": "terminal", "content": {} }
+      ],
+      "edges": [
+        { "id": "e_1", "source_id": "n_start", "target_id": "n_mid", "mode": "auto" },
+        { "id": "e_2", "source_id": "n_mid", "target_id": "n_end", "mode": "auto" }
+      ]
+    })json";
+    Graph graph;
+    CHECK(LoadGraph(doc, graph) == Status::Ok);
+
+    const ValidationReport report = ValidateGraph(graph);
+    CHECK(CountIssues(report, "ENTRY_NODE_CYCLE") == 0);
 }

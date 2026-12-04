@@ -1,0 +1,279 @@
+# 框架—游戏契约（Framework–Game Contract）
+
+> 本文档定义**框架**与**游戏包**之间的唯一接口边界。
+> 框架与游戏是两个可以独立开发、独立升级、独立发布的产物；它们只通过本契约对话。
+>
+> 本文只描述契约本身，不涉及任何具体游戏内容，也不描述框架内部实现。
+> 实现细节见 `docs/superpowers/specs/2026-12-03-galgame-framework-design.md`，
+> 框架使用方式见 `docs/galgame-authoring-guide.md`。
+>
+> 最后核对：2026-12-04，依据 `source/core/` 的实际实现。
+
+---
+
+## 1. 两个产物，一条边界
+
+| 产物 | 是什么 | 独立演进方式 |
+| --- | --- | --- |
+| **框架（framework）** | 核心六模块 + 表现层 + 平台后端，编译成一个可执行文件 | 升级框架只需重新编译，所有游戏包直接受益 |
+| **游戏包（game pack）** | 一份剧本图 + 资源 + 清单，打包成单个可分发文件 | 修改游戏只需替换游戏包，框架不动 |
+
+边界由三部分组成，此外没有任何其他耦合：
+
+1. **清单契约** —— `manifest.json`：游戏包向框架自我介绍
+2. **内容契约** —— `content` 不透明透传：框架不解释游戏数据
+3. **调用契约** —— 三 API + 四态结果：游戏作者面对的行为协议
+
+**判定标准**：如果一次变更需要同时修改框架代码和游戏包，说明契约设计有漏洞，应先修契约再变更。
+
+---
+
+## 2. 清单契约：`manifest.json`
+
+游戏包的根目录必须有一个 `manifest.json`。这是框架读取游戏包的**唯一入口**。
+
+### 2.1 字段定义
+
+| 字段 | 类型 | 必需 | 含义 |
+| --- | --- | --- | --- |
+| `format_version` | integer | 是 | 本契约的版本号，当前为 `1`。框架据此选择解析路径 |
+| `title` | string | 是 | 游戏显示名，用于框架的游戏选择列表 |
+| `entry` | string | 是 | 剧本图路径，相对游戏包根目录 |
+| `font` | string | 否 | 正文字体路径；缺省时框架用内置字体 |
+| `bg_dir` | string | 否 | 背景图目录，相对游戏包根目录 |
+| `audio_dir` | string | 否 | 音频目录，相对游戏包根目录 |
+| `framework_min` | string | 否 | 运行本游戏所需的最低框架版本，如 `"3.1.0"` |
+
+示例：
+
+```json
+{
+  "format_version": 1,
+  "title": "示例游戏",
+  "entry": "script/story.graph.json",
+  "font": "font/NotoSansSC.otf",
+  "bg_dir": "gfx/bg/",
+  "audio_dir": "audio/",
+  "framework_min": "3.1.0"
+}
+```
+
+### 2.2 规则
+
+- 框架**不得**读取 manifest 未声明的字段，也不得假设任何目录结构。
+- 框架**必须**在 `format_version` 不受支持时给出明确错误，不静默降级、不猜测格式。
+- 游戏包**不得**依赖框架的默认路径约定；所有入口都在 manifest 里显式声明。
+- 新增字段只能追加，且框架必须忽略不认识的字段——这是向后兼容的前提。
+
+---
+
+## 3. 内容契约：`content` 不透明透传
+
+这是双向解耦的**核心机制**，也是最容易违反的一条。
+
+### 3.1 契约内容
+
+- 框架核心对 `content` 的语义**一无所知**：不解析、不校验字段、不认识任何键名。
+- 核心只做两件事：把 `content` 序列化为 `content_raw` 保存；在挂起时原样交给表现层。
+- 表现层负责解释 `content`，且解释方式属于框架内部实现，游戏包不参与。
+- 游戏包可以在 `content` 里放任意字段；框架升级时更换解释方式，游戏包不受影响。
+
+对应代码事实：`StepResult::content_raw` 的注释即为「content 的透传文本，核心不解析」。
+
+### 3.2 当前框架实际透传的字段（仅供开发参考，不构成约束）
+
+真实剧本的 `content` 出现过这些键：
+
+```
+title, source_node_type, ending_code, original_out_targets,
+lines, block, off, role, promoted_for_choice, pc
+```
+
+`lines[]` 的元素出现过：
+
+```
+line, jp, zh, off, source_offs
+```
+
+**这些字段列表不是契约的一部分**。它们会随游戏和框架版本变化，任何一方都不得把它们写进校验器硬编码或依赖其存在。新增字段（如 `voice`、`emotion`、`cg_id`）无需通知框架，也无需重新编译。
+
+### 3.3 禁止事项
+
+- 核心模块里出现任何具体字段名（`lines`、`zh`、`role` 等）。
+- 校验器因为游戏多了字段而报错。
+- 框架假设 `content` 是某种固定结构，或依赖字段顺序。
+
+---
+
+## 4. 调用契约：三 API + 四态结果
+
+游戏作者与框架行为层之间只有三个入口函数。
+
+### 4.1 API
+
+```cpp
+// 推进到挂起或结束；首次调用与从 Error 恢复都走这里
+StepResult StepUntilSuspendOrEnd(Session &session);
+
+// 玩家读完台词后推进，仅在 NeedAdvance 挂起态合法
+StepResult SubmitAdvance(Session &session);
+
+// 玩家选择选项，仅在 NeedChoice 挂起态合法
+StepResult SubmitPlayerChoice(Session &session, const std::string &edge_id);
+```
+
+### 4.2 结果类型
+
+`StepResult::Kind` 四态：
+
+| 状态 | 含义 | 表现层动作 |
+| --- | --- | --- |
+| `NeedAdvance` | 有台词要展示，等玩家推进 | 显示 `content_raw` 和翻页提示 |
+| `NeedChoice` | 有可选项，等玩家选择 | 显示 `choices` 列表 |
+| `Ended` | 走到终局 | 显示结局，`ending_id` 有效 |
+| `Error` | 非法调用或结构失败 | 显示错误，`status` 有效 |
+
+`StepResult` 的关键字段：`node_id`、`content_raw`、`ending_id`、`choices`、`final_state`、`status`。
+
+### 4.3 规则
+
+- 结果默认构造即为 `Error`，避免未赋值结果被误判为成功。
+- 挂起态下不得重复进入节点：`entry_effects` 每条进入路径只应用一次。
+- 失败不改变挂起态，调用方可重试或改选其他选项。
+- 三 API 的签名与四态语义属于**稳定契约**；变更必须提升 `format_version`。
+
+---
+
+## 5. 剧本图契约
+
+`entry` 指向的剧本图是一份 JSON，其**结构**由框架定义，**内容**由游戏定义。
+
+### 5.1 框架负责的部分（结构合法）
+
+- 顶层字段：`version`、`nodes`、`edges`、`endings`、`declarations`、`entry_node_id`、`global_fallback_target_id`
+- 节点：`id`、`kind`（`presentation` / `router` / `action` / `terminal`）、`entry_effects`、`fallback_target_id`、`ending_id`、不透明的 `content`
+- 边：`id`、`source_id`、`target_id`、`mode`（`auto` / `choice`）、`priority`、`guard`、`visibility_guard`、`effects`、`label`、`locked_hint`
+- 结局规则：`ending_id`、`priority`、`guard`
+- 确定性顺序：`(-priority, decl_index)` 升序
+
+### 5.2 游戏负责的部分（内容创作）
+
+- 节点的文本内容、选项文案、分支逻辑、变量语义、结局含义
+- `content` 内的所有字段（见 §3）
+
+### 5.3 校验边界
+
+框架在加载后运行静态校验器，拦截**结构**问题。校验码全集（当前实现）：
+
+```
+VERSION_MISMATCH              MISSING_ENTRY_NODE          UNREACHABLE_NODE
+INVALID_EDGE_SOURCE           INVALID_EDGE_TARGET         DEAD_END_NON_TERMINAL
+ROUTER_WITHOUT_FALLBACK       INVALID_FALLBACK_TARGET     INVALID_GLOBAL_FALLBACK_TARGET
+ENTRY_NODE_CYCLE              MULTIPLE_UNCONDITIONAL_AUTO DUPLICATE_CHOICE_LABEL
+DUPLICATE_EDGE                LOCKED_WITHOUT_HINT         CHOICE_MISSING_LABEL
+UNDECLARED_SYMBOL             INVALID_STATE_REF          INVALID_GUARD_KIND
+INVALID_EFFECT_OP
+```
+
+- **Error 级**：阻断加载，游戏包必须修复。
+- **Warning 级**：允许加载，但可能影响体验。
+
+校验器**不得**校验 `content` 内部结构（§3.2），也不得因具体游戏的字段差异而改动。
+
+---
+
+## 6. 版本兼容矩阵
+
+### 6.1 两个独立的版本号
+
+| 版本 | 归属 | 作用 |
+| --- | --- | --- |
+| `format_version` | 本契约 | 决定游戏包与框架的对接方式 |
+| `version`（剧本图内） | 剧本结构 | 当前为 `3.1`，框架据此校验图结构 |
+
+### 6.2 兼容规则
+
+| 框架 \ 游戏包 | `format_version: 1` | `format_version: 2`（未来） |
+| --- | --- | --- |
+| 支持 v1 | ✅ 正常 | ❌ 明确报错 |
+| 支持 v1+v2 | ✅ 走 v1 路径 | ✅ 走 v2 路径 |
+| 只支持 v2 | ❌ 明确报错 | ✅ 正常 |
+
+**核心纪律**：
+
+1. `format_version` 只能递增，语义只能**追加**，不能修改或删除既有字段的含义。
+2. 框架必须保留旧版本解析路径，不得"就地升级"旧格式。
+3. 框架遇到不支持的版本必须给出明确错误，不静默猜测。
+4. `framework_min` 是游戏对框架的下限要求，框架版本低于它时应明确提示。
+
+### 6.3 升级流程
+
+- **框架升级，契约不变**：直接发布，所有游戏无需任何改动。
+- **框架升级，契约变化**：`format_version` +1，保留旧路径，旧游戏继续用旧路径运行。
+- **游戏升级**：只改游戏包，`format_version` 不变则框架无需改动。
+
+---
+
+## 7. 工程组织
+
+```
+framework/                      ← 独立仓库 / 独立版本
+  source/core/                  ← 六模块，平台无关
+  source/presentation/          ← 表现层，平台无关
+  source/platform/{switch,desktop,web}/  ← 平台后端，薄适配层
+  tests/                        ← 用 fixture 游戏包测试，不含真实剧情
+  docs/framework-game-contract.md
+
+games/                          ← 每个游戏独立仓库 / 独立目录
+  game-a/
+    manifest.json
+    script/story.graph.json
+    font/  gfx/  audio/
+  game-b/
+    ...
+```
+
+**框架测试的独立性**：框架侧的测试必须使用一份极小的 fixture 游戏包（几十行剧本），永远不依赖任何真实游戏内容。这样框架升级时不会被某款游戏的数据绑住。
+
+---
+
+## 8. 双方验收标准
+
+### 8.1 框架的验收标准
+
+- [ ] 换一个符合契约的游戏包，框架代码零修改即可运行
+- [ ] 核心六模块不出现任何具体游戏字段名或表现层概念
+- [ ] 核心与表现层不 include 平台头（`switch.h` / SDL 头只出现在适配层）
+- [ ] 三 API 的签名与四态语义保持稳定
+- [ ] 静态校验器只检查结构，不检查 `content`
+- [ ] 不支持的 `format_version` 给出明确错误
+- [ ] 测试用 fixture 包运行，不依赖真实游戏数据
+
+### 8.2 游戏包的验收标准
+
+- [ ] `manifest.json` 字段完整，`format_version` 正确
+- [ ] 剧本图通过框架静态校验器（0 Error）
+- [ ] 所有资源路径相对包根目录，不依赖框架默认路径
+- [ ] `content` 内的字段增删不需要框架改动
+- [ ] 声明了正确的 `framework_min`
+- [ ] 不依赖任何框架内部实现细节或未声明的行为
+
+---
+
+## 9. 常见问题
+
+**Q：游戏想加一个新效果（比如语音、表情、CG），要改框架吗？**
+
+不需要。把新字段放进 `content`，由框架表现层解释。只要框架当前版本的表现层认识这个字段；如果不认识，就升级框架的表现层——游戏包本身不动。
+
+**Q：框架想换渲染方式（比如 SDL 换别的），要改游戏吗？**
+
+不需要。只要核心继续原样透传 `content_raw`，表现层换实现不影响游戏数据。
+
+**Q：换平台要做什么？**
+
+只实现一个新的平台后端（读资源 + 初始化窗口），几十行代码。框架核心、表现层、游戏包都不动。
+
+**Q：为什么 `content` 必须不透明？**
+
+因为它是框架与游戏之间唯一能"各自演进"的缓冲区。一旦核心开始解析 `lines` 或 `role`，游戏的数据结构就被焊死在框架上，任何一方升级都会牵动另一方。

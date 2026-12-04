@@ -1,5 +1,7 @@
 // test_main.cpp —— 测试入口：按名称排序后依次执行用例
 #include "test_harness.h"
+// 表现层单测按仓库约定并入本翻译单元，不新增 CMake 源文件
+#include "test_presentation.cpp"
 #include <algorithm>
 #include <string>
 
