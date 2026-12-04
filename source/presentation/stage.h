@@ -22,6 +22,8 @@ enum class StageInput { Advance, SkipToEnd, ChoiceUp, ChoiceDown, Dismiss };
 typedef int (*MeasureTextFn)(const std::string &text, void *context); // 返回像素宽度
 typedef void (*PlayBgmFn)(const std::string &asset_id, bool play, int fade_ms, bool loop,
                           void *context);
+typedef void (*PlayVoiceFn)(const std::string &asset_id,
+                            bool interrupt_previous, void *context);
 
 struct StageLayout {
     int text_width;         // 默认 1140
@@ -92,7 +94,8 @@ class Stage {
 public:
     Stage(const StageLayout &layout, MeasureTextFn measure, void *measure_context,
           PlaySeFn play, void *play_context,
-          PlayBgmFn play_bgm = nullptr, void *bgm_context = nullptr)
+          PlayBgmFn play_bgm = nullptr, void *bgm_context = nullptr,
+          PlayVoiceFn play_voice = nullptr, void *voice_context = nullptr)
         : mLayout(layout),
           mMeasure(measure),
           mMeasureContext(measure_context),
@@ -100,6 +103,8 @@ public:
           mPlayContext(play_context),
           mPlayBgm(play_bgm),
           mBgmContext(bgm_context),
+          mPlayVoice(play_voice),
+          mVoiceContext(voice_context),
           mSession(),
           mStep(),
           mContent(),
@@ -397,6 +402,11 @@ private:
             mPlayBgm(bgm.asset_id, bgm.policy == "play", bgm.fade_ms, bgm.loop,
                      mBgmContext);
         }
+        // 语音只在正常推进时播放；恢复快照保持静默（M4 契约）
+        const VoiceSpec &voice = mContent.audio.voice;
+        if (voice.present && mPlayVoice != nullptr) {
+            mPlayVoice(voice.asset_id, voice.interrupt_previous, mVoiceContext);
+        }
         mCues.configure(mContent.audio.se_list, mPlay, mPlayContext);
         mCues.onEnter();
         mPage = 0;
@@ -462,6 +472,8 @@ private:
     void *mPlayContext;
     PlayBgmFn mPlayBgm;
     void *mBgmContext;
+    PlayVoiceFn mPlayVoice;
+    void *mVoiceContext;
     Session mSession;
     StepResult mStep;
     ContentView mContent;
