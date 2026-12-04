@@ -2,7 +2,7 @@
 
 此包**仅用于验证 Galgame 框架的加载与状态机契约**（manifest/资源/图加载与完整状态机契约），不是游戏内容，也不含真实剧本。它是仓库内自包含的极简 fixture：`LoadGamePack` 读取 `manifest.json`，`LoadGraphFromPack` 读取 `entry` 指向的剧本图，`ResolveAsset` 按 `assets` 映射定位资源；host 冒烟走完整流程（图校验、choice/guard/visibility_guard/effects、content 透传、结局）。
 
-`manifest.json` 固定值：`title=sample`、`format_version=1`、`entry=script/story.graph.json`、`font=font/sample.otf`；`assets` 包含 `bg_sample`、`bgm_sample`、`se_click`。`script/story.graph.json` 是随包提供的极小 v3.1 剧本图（5 节点 / 6 边），供 `LoadGraphFromPack` 与完整状态机冒烟测试使用。
+`manifest.json` 固定值：`title=sample`、`format_version=1`、`entry=script/story.graph.json`、`font=font/sample.otf`；`assets` 包含 `bg_sample`、`bgm_sample`、`se_click`，以及 `char_sample` / `cg_sample` / `voice_sample` 三条占位注册（分别复用包内已有的 `gfx/bg/sample_bg.png`、`gfx/bg/sample_bg.png`、`audio/se_click.wav`）。**这些占位仅用于演示 assetId 注册格式，保证资源路径可解析、不引入加载失败；真实游戏包必须替换为实际立绘 / CG / 语音资源。** `script/story.graph.json` 是随包提供的极小 v3.1 剧本图（5 节点 / 6 边），供 `LoadGraphFromPack` 与完整状态机冒烟测试使用。
 
 ## 目录
 
