@@ -1,8 +1,9 @@
 // main.cpp —— v3.1 galgame 入口：SDL2 窗口 + 手柄 + 核心状态机
 //
-// 分层：本文件只做平台初始化与主循环，剧情推进全部交给 VnView（表现层），
-// VnView 再通过 StepUntilSuspendOrEnd / SubmitAdvance / SubmitPlayerChoice
-// 三个入口驱动核心。核心对 SDL2 / libnx 一无所知。
+// 分层：本文件只做平台初始化与主循环，剧情推进交给 VnView（表现层适配器），
+// VnView 把 Switch 输入映射为 Stage 的语义输入，Stage 再通过
+// StepUntilSuspendOrEnd / SubmitAdvance / SubmitPlayerChoice 驱动核心。
+// 核心对 SDL2 / libnx 一无所知。
 #include <SDL2/SDL.h>
 #include <switch.h>
 
@@ -114,11 +115,10 @@ int main(int argc, char **argv) {
     }
 
     VnView view(ren, font);
-    // M1 的 VnView::load 仍只接受路径；图先经 LoadGraphFromPack 校验，
-    // 路径本身来自 manifest，框架侧没有硬编码剧本名。
+    // 图由这里加载并校验，VnView::load 直接消费它，不再重复读文件 / 解析。
+    // graph 是局部对象，生命周期覆盖 view（Stage 持有指向它的裸指针）。
     Graph graph;
-    const std::string script_path = JoinPath(root, pack.manifest.entry);
-    if (!LoadGraphFromPack(pack, provider, graph, err) || !view.load(script_path)) {
+    if (!LoadGraphFromPack(pack, provider, graph, err) || !view.load(graph)) {
         // 停在错误画面上，方便实机上看清失败原因
         const std::string message = err.empty() ? view.lastError() : err;
         logStep("G4 SCRIPT_FAIL");
