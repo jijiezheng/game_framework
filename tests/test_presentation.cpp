@@ -133,6 +133,62 @@ TEST(presentation_parse_bad_json_is_invalid) {
     CHECK(!empty.dialogue.present && empty.interaction.choice_style == "list");
 }
 
+TEST(presentation_parse_content_root_menu_map) {
+    const std::string raw = R"({"menuMap":{"mapAssetId":"menu_map","focusAssetId":"menu_map_focus","items":[{"label":"A","node":"N","target":"T","rect":[0,715,326,915,366]}]}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.valid);
+    CHECK(view.menu_map.present);
+    CHECK(view.menu_map.map_asset_id == "menu_map");
+    CHECK(view.menu_map.focus_asset_id == "menu_map_focus");
+    CHECK(view.menu_map.items.size() == 1);
+    CHECK(view.menu_map.items[0].label == "A");
+    CHECK(view.menu_map.items[0].node == "N");
+    CHECK(view.menu_map.items[0].target == "T");
+    CHECK(view.menu_map.items[0].rect.size() == 5);
+    CHECK(view.menu_map.items[0].rect[0] == 0);
+    CHECK(view.menu_map.items[0].rect[1] == 715);
+    CHECK(view.menu_map.items[0].rect[2] == 326);
+    CHECK(view.menu_map.items[0].rect[3] == 915);
+    CHECK(view.menu_map.items[0].rect[4] == 366);
+}
+
+TEST(presentation_parse_menu_map_ignores_interaction_scoped) {
+    const std::string raw = R"({"interaction":{"menuMap":{"mapAssetId":"menu_map","items":[{"label":"A","node":"N","target":"T","rect":[0,715,326,915,366]}]}}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.valid);
+    CHECK(view.interaction.present);
+    CHECK(!view.menu_map.present);
+}
+
+TEST(presentation_parse_menu_map_invalid_rect_skips_item) {
+    const std::string raw = R"({"menuMap":{"mapAssetId":"menu_map","items":[{"label":"A","node":"N","target":"T","rect":[0,715,326]}]}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.valid);
+    CHECK(view.menu_map.present);
+    CHECK(view.menu_map.items.empty());
+}
+
+TEST(presentation_parse_choice_actions_whitelist) {
+    const std::string raw = R"({"interaction":{"choiceActions":["","load","jump","quit"]}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.valid);
+    CHECK(view.interaction.present);
+    CHECK(view.interaction.choice_actions.size() == 4);
+    CHECK(view.interaction.choice_actions[0] == "");
+    CHECK(view.interaction.choice_actions[1] == "load");
+    CHECK(view.interaction.choice_actions[2] == "jump");
+    CHECK(view.interaction.choice_actions[3] == "quit");
+}
+
+TEST(presentation_choice_style_map_and_hotspot_map) {
+    const ContentView list_view = parseContent(R"({"interaction":{"choiceStyle":"map"}})");
+    CHECK(list_view.valid);
+    CHECK(list_view.interaction.choice_style == "map");
+    const ContentView hotspot_view = parseContent(R"({"interaction":{"choiceStyle":"hotspot_map"}})");
+    CHECK(hotspot_view.valid);
+    CHECK(hotspot_view.interaction.choice_style == "hotspot_map");
+}
+
 TEST(presentation_cue_at_char_triggers_once) {
     PlayLog log;
     TypewriterCueDispatcher dispatcher;

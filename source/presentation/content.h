@@ -120,9 +120,24 @@ struct DialogueView {
 struct InteractionView {
     std::string choice_style = "list";
     std::string map_asset_id;
+    std::vector<std::string> choice_actions;
     bool allow_skip = true;
     bool allow_auto = true;
     bool allow_history = true;
+    bool present = false;
+};
+
+struct MenuMapItemView {
+    std::string label;
+    std::string node;
+    std::string target;
+    std::vector<int> rect;
+};
+
+struct MenuMapView {
+    std::string map_asset_id;
+    std::string focus_asset_id;
+    std::vector<MenuMapItemView> items;
     bool present = false;
 };
 
@@ -143,6 +158,7 @@ struct ContentView {
     DialogueView dialogue;
     InteractionView interaction;
     SystemFlagsView system_flags;
+    MenuMapView menu_map;
 };
 
 namespace detail {
@@ -468,9 +484,61 @@ inline InteractionView parseInteraction(const json &root) {
         out.choice_style = "list";
     }
     out.map_asset_id = detail::str(*interaction, "mapAssetId");
+    out.choice_actions = detail::stringArray(*interaction, "choiceActions");
     out.allow_skip = detail::boolean(*interaction, "allowSkip", true);
     out.allow_auto = detail::boolean(*interaction, "allowAuto", true);
     out.allow_history = detail::boolean(*interaction, "allowHistory", true);
+    return out;
+}
+
+inline bool parseMenuMapRect(const json &item, std::vector<int> &rect) {
+    const json *value = member(item, "rect");
+    if (value == nullptr) {
+        return true;
+    }
+    if (!value->is_array() || (value->size() != 4 && value->size() != 5)) {
+        return false;
+    }
+    std::vector<int> parsed;
+    parsed.reserve(value->size());
+    for (size_t i = 0; i < value->size(); ++i) {
+        const json &element = (*value)[i];
+        if (!element.is_number()) {
+            return false;
+        }
+        parsed.push_back(static_cast<int>(element.get<double>()));
+    }
+    rect = parsed;
+    return true;
+}
+
+inline MenuMapView parseMenuMap(const json &root) {
+    MenuMapView out;
+    const json *menu = member(root, "menuMap");
+    if (menu == nullptr || !menu->is_object()) {
+        return out;
+    }
+    out.present = true;
+    out.map_asset_id = detail::str(*menu, "mapAssetId");
+    out.focus_asset_id = detail::str(*menu, "focusAssetId");
+    const json *items = member(*menu, "items");
+    if (items == nullptr || !items->is_array()) {
+        return out;
+    }
+    for (size_t i = 0; i < items->size(); ++i) {
+        const json &item = (*items)[i];
+        if (!item.is_object()) {
+            continue;
+        }
+        MenuMapItemView parsed;
+        if (!parseMenuMapRect(item, parsed.rect)) {
+            continue;
+        }
+        parsed.label = detail::str(item, "label");
+        parsed.node = detail::str(item, "node");
+        parsed.target = detail::str(item, "target");
+        out.items.push_back(parsed);
+    }
     return out;
 }
 
@@ -508,6 +576,7 @@ inline ContentView parseContent(const std::string &raw) {
     view.dialogue = detail::parseDialogue(doc);
     view.interaction = detail::parseInteraction(doc);
     view.system_flags = detail::parseSystemFlags(doc);
+    view.menu_map = detail::parseMenuMap(doc);
     return view;
 }
 
