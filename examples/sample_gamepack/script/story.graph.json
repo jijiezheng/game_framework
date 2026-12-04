@@ -1,0 +1,131 @@
+{
+  "version": "3.1",
+  "entry_node_id": "SMP_01",
+  "global_fallback_target_id": "SMP_END",
+  "declarations": {
+    "flags": ["took_path"],
+    "vars": { "affinity": 0 },
+    "collections": ["items"]
+  },
+  "nodes": [
+    {
+      "id": "SMP_01",
+      "kind": "presentation",
+      "content": {
+        "dialogue": { "speaker": "SAMPLE", "text": "SAMPLE line one" },
+        "scene": {
+          "background": {
+            "assetId": "bg_sample",
+            "transition": { "type": "crossfade", "durationMs": 400 }
+          }
+        },
+        "audio": {
+          "bgm": { "policy": "play", "assetId": "bgm_sample", "fadeMs": 500, "loop": true },
+          "seList": [
+            {
+              "assetId": "se_click",
+              "onSkipPolicy": "play_all",
+              "trigger": { "mode": "at_char", "charIndex": 3 }
+            }
+          ]
+        },
+        "media": {
+          "titleCard": { "text": "SAMPLE", "durationMs": 800, "skippable": true }
+        },
+        "interaction": { "choiceStyle": "list" },
+        "systemFlags": { "saveEnabled": true }
+      },
+      "fallback_target_id": "SMP_END"
+    },
+    {
+      "id": "SMP_CHOICE",
+      "kind": "presentation",
+      "content": { "dialogue": { "text": "SAMPLE choose" } },
+      "fallback_target_id": "SMP_END"
+    },
+    {
+      "id": "SMP_ROUTER",
+      "kind": "router",
+      "fallback_target_id": "SMP_END"
+    },
+    {
+      "id": "SMP_02",
+      "kind": "presentation",
+      "content": { "dialogue": { "text": "SAMPLE final line" } },
+      "fallback_target_id": "SMP_END"
+    },
+    {
+      "id": "SMP_END",
+      "kind": "terminal",
+      "ending_id": "END_SAMPLE"
+    }
+  ],
+  "edges": [
+    { "id": "e_sample_1", "source_id": "SMP_01", "target_id": "SMP_CHOICE", "mode": "auto" },
+    {
+      "id": "e_sample_take",
+      "source_id": "SMP_CHOICE",
+      "target_id": "SMP_ROUTER",
+      "mode": "choice",
+      "label": "Take the path",
+      "priority": 2,
+      "locked_hint": "OPEN",
+      "guard": {
+        "id": "g_sample_take",
+        "kind": "cmp",
+        "left": { "ns": "flag", "key": "took_path", "default_value": false },
+        "op": "eq",
+        "right": { "is_ref": false, "value": false }
+      },
+      "effects": [
+        { "op": "set_flag", "key": "took_path", "value": true },
+        { "op": "add_item", "key": "items", "value": "sample_item" }
+      ]
+    },
+    {
+      "id": "e_sample_lock",
+      "source_id": "SMP_CHOICE",
+      "target_id": "SMP_END",
+      "mode": "choice",
+      "label": "Locked path",
+      "priority": 1,
+      "locked_hint": "LOCKED",
+      "guard": {
+        "id": "g_sample_lock",
+        "kind": "cmp",
+        "left": { "ns": "var", "key": "affinity", "default_value": 0 },
+        "op": "ge",
+        "right": { "is_ref": false, "value": 5 }
+      }
+    },
+    {
+      "id": "e_sample_hidden",
+      "source_id": "SMP_CHOICE",
+      "target_id": "SMP_END",
+      "mode": "choice",
+      "label": "Hidden path",
+      "visibility_guard": {
+        "id": "g_sample_visible_hidden",
+        "kind": "cmp",
+        "left": { "ns": "flag", "key": "took_path", "default_value": false },
+        "op": "eq",
+        "right": { "is_ref": false, "value": true }
+      }
+    },
+    {
+      "id": "e_sample_route",
+      "source_id": "SMP_ROUTER",
+      "target_id": "SMP_02",
+      "mode": "auto",
+      "guard": {
+        "id": "g_sample_route",
+        "kind": "cmp",
+        "left": { "ns": "flag", "key": "took_path", "default_value": false },
+        "op": "eq",
+        "right": { "is_ref": false, "value": true }
+      }
+    },
+    { "id": "e_sample_2", "source_id": "SMP_02", "target_id": "SMP_END", "mode": "auto" }
+  ],
+  "endings": []
+}
