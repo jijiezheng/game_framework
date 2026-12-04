@@ -96,6 +96,10 @@ ManifestStatus LoadManifest(const std::string &raw, Manifest &out, std::string &
     ReadOptionalString(doc, "bg_dir", parsed.bg_dir);
     ReadOptionalString(doc, "audio_dir", parsed.audio_dir);
     ReadOptionalString(doc, "framework_min", parsed.framework_min);
+    ReadOptionalString(doc, "boot", parsed.boot);
+    if (parsed.boot != "game" && parsed.boot != "menu") {
+        parsed.boot = "menu";
+    }
     ReadAssets(FindMember(doc, "assets"), parsed.assets);
     ReadCredits(FindMember(doc, "credits"), parsed.credits);
 
