@@ -15,7 +15,7 @@
 - **主菜单图片背景**：标题六项菜单叠在一张真实背景图上（`title_bg`）；
 - **游戏内真实背景**：`SMP_01` 教室、`SMP_02` 走廊，节点切换 `crossfade / 600ms`；
 - **真实立绘**：`SMP_01` 左侧娜娜、`SMP_02` 右侧由美（400×768 透明 PNG，等比铺满屏高）；
-- **真实 BGM**：`M01`（约 67 秒，压成 OGG，约 1 MB）整曲循环，进游戏淡入 600ms；
+- **真实 BGM**：`M01`（约 135 秒，23.8 MB 原始 WAV 源文件，**未做转码压缩**）整曲循环，进游戏淡入 600ms；因使用源文件，nro 体积增至约 50 MB；
 - **真实人声台词**：`SMP_01` 娜娜、`SMP_02` 由美的日语原声 OGG，均 `interruptPrevious=true`；
 - **真实音效**：两个节点各一条温和 OGG SE（`se_ogg/024`、`SE02`，低频、留足峰值余量），cue 音量设为 0.55；
 - **中文菜单字体** `sample_zh.ttf`（覆盖全部菜单文案）。
@@ -62,7 +62,7 @@
 
 ## 5. BGM / SE / 人声台词验证
 
-- [ ] **5.1** 进入游戏即听到 **BGM 整曲播放**（约 67 秒的音乐，不是短促循环音），淡入约 600ms。
+- [ ] **5.1** 进入游戏即听到 **BGM 整曲播放**（约 135 秒的音乐，不是短促循环音），淡入约 600ms；重点确认**没有刺耳沙沙声**（源文件已重新导出）。
 - [ ] **5.2** 第一句（娜娜）出现时，确认听到**日语女声台词**；BGM 持续在后台。
 - [ ] **5.3** 按 A 推进到第 3 个字符处，确认有一声**温和的 SE 提示音**（低频、不刺耳、无沙沙声，叠加在语音/BGM 上）。若仍刺耳，记为失败并说明。
 - [ ] **5.4** 推进到 `SMP_02`（由美）时，确认听到**另一位角色的日语台词**；若上一条语音未放完，应被**立即打断、不重叠**（`interruptPrevious=true`）。
@@ -110,7 +110,7 @@
    - `gfx/ch/nana_a.png` ← `gra_png/CH01_01_01_001_01.png`，`yumi_a.png` ← `gra_png/CH02_01_01_001_01.png`
    - `audio/se_soft_024.ogg` ← `se_ogg/024.OGG`，`audio/se_soft_se02.ogg` ← `se_ogg/SE02.OGG`（**不要用 010/012**：010 过零率 0.38、频谱重心 2007Hz，是刺耳的高频噪声；012 长达 9.8 秒）
    - `audio/cv_nana_001.ogg` ← `cv_ogg/NANA_NANA_S08_001.OGG`，`cv_yumi_001.ogg` ← `cv_ogg/YUMI_PROL_A_001.OGG`
-   - `audio/bgm_real.ogg` ← `bgm_wav/M01.wav` 经 `ffmpeg -c:a libvorbis -q:a 4` 压缩
+   - `audio/bgm_real.wav` ← `bgm_wav/M01.wav` **直接拷贝源文件，不做任何转码**（用户已重新导出修复刺耳问题；因此 nro 约 50 MB）
 2. 在 manifest `assets` 注册上述 assetId，尤其 **`title_bg`**（主菜单背景靠它触发）。
 3. 在剧本 `SMP_01` / `SMP_02` 的 `scene.background`（不同 assetId 触发 crossfade）、`scene.characters`（`slot`/`actorId`/`appearanceId`）、`audio.bgm`/`audio.voice`/`audio.seList` 填入对应 assetId；SE cue 带 `volume: 0.55` 避免过大。
 4. devkitPro shell 执行 `make clean && make ROMFS=examples/sample_gamepack`。
