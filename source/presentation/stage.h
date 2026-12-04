@@ -1,0 +1,311 @@
+// stage.h —— 平台无关的表现层 Stage：承载核心推进结果与视图状态
+//
+// 只依赖 core 与 presentation/content.h、presentation/cue.h，不依赖 SDL / libnx。
+// 文本测宽与音效播放都通过回调注入，宿主可在没有字体/音频后端的情况下驱动 Stage。
+// load 把 Session.graph 指向外部 Graph：调用方必须保证 Graph 活得比 Stage 久。
+#pragma once
+#include "core/graph.h"
+#include "core/machine.h"
+#include "core/types.h"
+#include "presentation/content.h"
+#include "presentation/cue.h"
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+namespace presentation {
+
+enum class StageInput { Advance, SkipToEnd, ChoiceUp, ChoiceDown, Dismiss };
+
+typedef int (*MeasureTextFn)(const std::string &text, void *context); // 返回像素宽度
+
+struct StageLayout {
+    int text_width;         // 默认 1140
+    int body_lines;         // 默认 14
+    int choice_body_lines;  // 默认 5
+
+    StageLayout() : text_width(1140), body_lines(14), choice_body_lines(5) {}
+    StageLayout(int width, int body, int choice)
+        : text_width(width), body_lines(body), choice_body_lines(choice) {}
+};
+
+namespace detail {
+
+inline const char *StatusName(Status status) {
+    switch (status) {
+        case Status::Ok: return "Ok";
+        case Status::InvalidStateRef: return "InvalidStateRef";
+        case Status::UnsupportedEffect: return "UnsupportedEffect";
+        case Status::TypeMismatch: return "TypeMismatch";
+        case Status::InvalidGraph: return "InvalidGraph";
+        case Status::UnknownGuardKind: return "UnknownGuardKind";
+        case Status::NodeNotFound: return "NodeNotFound";
+        case Status::RewindTargetNotFound: return "RewindTargetNotFound";
+        case Status::InvalidSessionState: return "InvalidSessionState";
+    }
+    return "Unknown";
+}
+
+// UTF-8 前导字节决定一个字符的字节数；非法前导按单字节处理
+inline std::size_t Utf8CharBytes(unsigned char lead) {
+    if (lead < 0x80) {
+        return 1;
+    }
+    if ((lead & 0xE0) == 0xC0) {
+        return 2;
+    }
+    if ((lead & 0xF0) == 0xE0) {
+        return 3;
+    }
+    if ((lead & 0xF8) == 0xF0) {
+        return 4;
+    }
+    return 1;
+}
+
+} // namespace detail
+
+class Stage {
+public:
+    Stage(const StageLayout &layout, MeasureTextFn measure, void *measure_context,
+          PlaySeFn play, void *play_context)
+        : mLayout(layout),
+          mMeasure(measure),
+          mMeasureContext(measure_context),
+          mPlay(play),
+          mPlayContext(play_context),
+          mSession(),
+          mStep(),
+          mContent(),
+          mCues(),
+          mDisplay(),
+          mPage(0),
+          mPageSize(layout.body_lines),
+          mChoiceIndex(0),
+          mFinished(false),
+          mError() {
+    }
+
+    bool load(const Graph &graph) {
+        mSession = Session();
+        mSession.graph = &graph;
+        mSession.diag = nullptr;
+        mSession.silent_steps = 0;
+        mSession.max_silent_steps = 64;
+        mSession.suspend_kind = SuspendKind::None;
+
+        mCues = TypewriterCueDispatcher();
+        mContent = ContentView();
+        mDisplay.clear();
+        mPage = 0;
+        mPageSize = mLayout.body_lines;
+        mChoiceIndex = 0;
+        mFinished = false;
+        mError.clear();
+
+        return applyStep(StepUntilSuspendOrEnd(mSession));
+    }
+
+    void advanceTime(int delta_ms) {
+        mCues.advanceTime(delta_ms);
+    }
+
+    bool handle(StageInput input) {
+        if (mFinished) {
+            return false;
+        }
+        if (mStep.kind == StepResult::Kind::Error ||
+            mStep.kind == StepResult::Kind::Ended) {
+            if (input == StageInput::Dismiss) {
+                mFinished = true;
+                return true;
+            }
+            return false;
+        }
+        if (mStep.kind == StepResult::Kind::NeedAdvance) {
+            if (input == StageInput::Advance) {
+                if (!onLastPage()) {
+                    ++mPage;
+                    return true;
+                }
+                mCues.onInstantReveal(false);
+                return applyStep(SubmitAdvance(mSession));
+            }
+            if (input == StageInput::SkipToEnd) {
+                mCues.onInstantReveal(true);
+                mPage = pageCount() - 1;
+                return true;
+            }
+            return false;
+        }
+        if (mStep.kind == StepResult::Kind::NeedChoice) {
+            if (input == StageInput::ChoiceUp || input == StageInput::ChoiceDown) {
+                if (mStep.choices.empty()) {
+                    return false;
+                }
+                const int n = static_cast<int>(mStep.choices.size());
+                const int dir = (input == StageInput::ChoiceUp) ? n - 1 : 1;
+                mChoiceIndex = (mChoiceIndex + dir) % n;
+                return true;
+            }
+            if (input == StageInput::SkipToEnd) {
+                mCues.onInstantReveal(true);
+                mPage = pageCount() - 1;
+                return true;
+            }
+            if (input == StageInput::Advance) {
+                if (!onLastPage()) {
+                    ++mPage;
+                    return true;
+                }
+                if (mChoiceIndex < 0 ||
+                    mChoiceIndex >= static_cast<int>(mStep.choices.size())) {
+                    return false;
+                }
+                const ChoiceView &view = mStep.choices[mChoiceIndex];
+                if (!view.selectable) {
+                    return false;
+                }
+                mCues.onInstantReveal(false);
+                return applyStep(SubmitPlayerChoice(mSession, view.edge_id));
+            }
+        }
+        return false;
+    }
+
+    bool finished() const {
+        return mFinished;
+    }
+
+    const std::string &error() const {
+        return mError;
+    }
+
+    StepResult::Kind kind() const {
+        return mStep.kind;
+    }
+
+    const std::string &nodeId() const {
+        return mStep.node_id;
+    }
+
+    const std::string &endingId() const {
+        return mStep.ending_id;
+    }
+
+    const std::vector<std::string> &displayLines() const {
+        return mDisplay;
+    }
+
+    size_t page() const {
+        return mPage;
+    }
+
+    size_t pageCount() const {
+        if (mDisplay.empty() || mPageSize <= 0) {
+            return 1;
+        }
+        return (mDisplay.size() + static_cast<size_t>(mPageSize) - 1) /
+               static_cast<size_t>(mPageSize);
+    }
+
+    int choiceIndex() const {
+        return mChoiceIndex;
+    }
+
+    const std::vector<ChoiceView> &choices() const {
+        return mStep.choices;
+    }
+
+    const ContentView &content() const {
+        return mContent;
+    }
+
+private:
+    // 接管一次核心返回；Error 时记录错误串，但保留 StepResult 供视图检查
+    bool applyStep(StepResult step) {
+        mStep = step;
+        if (mStep.kind == StepResult::Kind::Error) {
+            mError = std::string("核心返回错误: ") + detail::StatusName(mStep.status) +
+                     " node=" + mStep.node_id;
+            return false;
+        }
+        // 核心不解析 content；这里才取出演出指令并装载本节点的音效 cue
+        mContent = parseContent(mStep.content_raw);
+        mCues.configure(mContent.audio.se_list, mPlay, mPlayContext);
+        mCues.onEnter();
+        mPage = 0;
+        mChoiceIndex = 0;
+        // 选项模式正文只占上半屏，页大小必须在换行前定好
+        mPageSize = (mStep.kind == StepResult::Kind::NeedChoice)
+                        ? mLayout.choice_body_lines
+                        : mLayout.body_lines;
+        buildDisplay();
+        return true;
+    }
+
+    // 按 \n 断段，再按测宽回调把每段切成不超过 text_width 的行
+    void buildDisplay() {
+        mDisplay.clear();
+        const std::string &text = mContent.dialogue.text;
+        std::string line;
+        size_t i = 0;
+        while (i < text.size()) {
+            if (text[i] == '\n') {
+                if (!line.empty()) {
+                    mDisplay.push_back(line);
+                    line.clear();
+                }
+                ++i;
+                continue;
+            }
+            const std::size_t step = detail::Utf8CharBytes(
+                static_cast<unsigned char>(text[i]));
+            const std::string ch = text.substr(i, step);
+            const std::string candidate = line + ch;
+            const int width = (mMeasure != nullptr)
+                                  ? mMeasure(candidate, mMeasureContext)
+                                  : static_cast<int>(candidate.size());
+            if (!line.empty() && width > mLayout.text_width) {
+                mDisplay.push_back(line);
+                line = ch;
+            } else {
+                line = candidate;
+            }
+            i += step;
+            if (width == 0) {
+                // 测宽失效时逐字符成行，保证循环必然终止
+                if (!line.empty()) {
+                    mDisplay.push_back(line);
+                    line.clear();
+                }
+            }
+        }
+        if (!line.empty()) {
+            mDisplay.push_back(line);
+        }
+    }
+
+    bool onLastPage() const {
+        return mPage + 1 >= pageCount();
+    }
+
+    StageLayout mLayout;
+    MeasureTextFn mMeasure;
+    void *mMeasureContext;
+    PlaySeFn mPlay;
+    void *mPlayContext;
+    Session mSession;
+    StepResult mStep;
+    ContentView mContent;
+    TypewriterCueDispatcher mCues;
+    std::vector<std::string> mDisplay;
+    size_t mPage;
+    size_t mPageSize;
+    int mChoiceIndex;
+    bool mFinished;
+    std::string mError;
+};
+
+} // namespace presentation
