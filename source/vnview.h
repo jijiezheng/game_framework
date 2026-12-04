@@ -26,6 +26,9 @@
 // 把 assetId 解析成可直接喂给 loadTexture 的完整路径；未找到时返回空串
 typedef std::string (*ResolveAssetPathFn)(const std::string &asset_id, void *context);
 
+// 选项声明的系统动作只上报宿主，不回写 core（白名单由 presentation 纯函数判定）
+typedef void (*SystemActionFn)(const std::string &action, void *context);
+
 class VnView {
 public:
     // 平台后端注入：renderer / font 为不透明句柄，音频播放由回调承担
@@ -60,6 +63,12 @@ public:
     // 供 main 在回溯后驱动 Stage 静默接管会话（attach + onAfterRestore）
     presentation::Stage &stage() { return mStage; }
 
+    // 注入系统动作宿主回调；context 的生命周期必须覆盖整个 VnView 实例
+    void setSystemAction(SystemActionFn fn, void *context) {
+        mSystemAction = fn;
+        mSystemActionContext = context;
+    }
+
     // 立即全显当前页：只触发本页范围内的 at_char cue，不翻页
     void revealAllText();
 
@@ -74,6 +83,8 @@ private:
     presentation::Stage mStage;
     ResolveAssetPathFn mResolveAsset;
     void *mResolveContext;
+    SystemActionFn mSystemAction = nullptr;
+    void *mSystemActionContext = nullptr;
     std::map<std::string, SDL_Texture *> mTextures;
     // 解析/加载失败过的 assetId：负缓存，避免每帧重复日志与文件 I/O
     std::set<std::string> mFailedAssets;

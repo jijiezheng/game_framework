@@ -10,6 +10,8 @@
 #include "assets.h"
 #include "textutil.h"
 
+#include "presentation/choice_render.h"
+
 #include <algorithm>
 #include <cstdio>
 
@@ -17,6 +19,9 @@ namespace {
 
 constexpr int kScreenW = 1280;
 constexpr int kScreenH = 720;
+// 菜单底图与焦点图的源坐标（两张图都是 1024×768 全屏图）
+constexpr int kMapSourceW = 1024;
+constexpr int kMapSourceH = 768;
 
 // 正文排版：顶部留给状态栏，底部留出边距
 constexpr int kTextX = 70;
@@ -170,6 +175,17 @@ void VnView::update(platform::InputMask down, float dt) {
             mStage.handle(presentation::StageInput::ChoiceDown);
         }
         if (confirm) {
+            // 白名单系统动作不提交 core：立即上报宿主并结束本帧输入处理。
+            const std::string action =
+                presentation::SystemActionFor(mStage.content(), mStage.choiceIndex());
+            if (!action.empty()) {
+                if (mSystemAction != nullptr) {
+                    mSystemAction(action, mSystemActionContext);
+                } else {
+                    printf("VNView: system action %s has no handler\n", action.c_str());
+                }
+                return;
+            }
             mStage.handle(presentation::StageInput::Advance);
         }
     } else if (mStage.kind() == StepResult::Kind::NeedAdvance) {
@@ -441,6 +457,73 @@ void VnView::renderChoices() {
     if (mStage.kind() != StepResult::Kind::NeedChoice || choices.empty()) {
         return;
     }
+
+    // 取值只来自 Stage::content()；core 的 ChoiceView 仍提供 label / 可选性。
+    const presentation::ContentView &content = mStage.content();
+    const std::string &style = content.interaction.choice_style;
+    const bool wants_map = content.menu_map.present &&
+                           (style == "map" || style == "hotspot_map");
+    SDL_Texture *map_texture = nullptr;
+    if (wants_map && !content.menu_map.map_asset_id.empty() &&
+        content.menu_map.items.size() == choices.size()) {
+        map_texture = textureForAsset(content.menu_map.map_asset_id, "menu map");
+    }
+    const bool use_map = presentation::UseMapChoiceRendering(mStage.content(), choices.size(),
+                                                              map_texture != nullptr);
+    if (use_map) {
+        // 底图铺满输出；焦点图是全屏源图，只按当前项 rect 裁切一块到目标位置。
+        SDL_RenderCopyEx(mRen, map_texture, nullptr, nullptr, 0, nullptr, SDL_FLIP_NONE);
+        SDL_Texture *focus = content.menu_map.focus_asset_id.empty()
+                                 ? nullptr
+                                 : textureForAsset(content.menu_map.focus_asset_id,
+                                                   "menu focus");
+        const size_t current = static_cast<size_t>(mStage.choiceIndex());
+        for (size_t i = 0; i < choices.size(); ++i) {
+            const std::vector<int> &raw = content.menu_map.items[i].rect;
+            const presentation::ChoiceRect mapped =
+                presentation::MapRectToScreen(raw, kScreenW, kScreenH);
+            if (focus != nullptr && i == current && mapped.w > 0 && mapped.h > 0) {
+                SDL_Rect src = {0, 0, 0, 0};
+                if (raw.size() == 5) {
+                    src = SDL_Rect{raw[1], raw[2], raw[3] - raw[1], raw[4] - raw[2]};
+                } else if (raw.size() == 4) {
+                    src = SDL_Rect{raw[0], raw[1], raw[2], raw[3]};
+                }
+                src.x = std::max(0, std::min(src.x, kMapSourceW));
+                src.y = std::max(0, std::min(src.y, kMapSourceH));
+                src.w = std::max(0, std::min(src.w, kMapSourceW - src.x));
+                src.h = std::max(0, std::min(src.h, kMapSourceH - src.y));
+                if (src.w > 0 && src.h > 0) {
+                    SDL_Rect dst = {mapped.x, mapped.y, mapped.w, mapped.h};
+                    SDL_RenderCopyEx(mRen, focus, &src, &dst, 0, nullptr, SDL_FLIP_NONE);
+                }
+            }
+            const ChoiceView &view = choices[i];
+            if (mapped.w <= 0 || mapped.h <= 0) {
+                continue;
+            }
+            SDL_Color color = view.selectable
+                                  ? SDL_Color{236, 240, 252, 255}
+                                  : SDL_Color{120, 126, 140, 255};
+            std::string label = view.label;
+            if (!view.selectable && !view.locked_hint.empty()) {
+                label += "（" + view.locked_hint + "）";
+            }
+            int text_w = 0;
+            int text_h = 0;
+            TTF_SizeUTF8(mFont, label.c_str(), &text_w, &text_h);
+            const int x = mapped.x + std::max(0, (mapped.w - text_w) / 2);
+            const int y = mapped.y + std::max(0, (mapped.h - text_h) / 2);
+            drawText(mRen, mFont, label.c_str(), x, y, color);
+        }
+        return;
+    }
+    if (wants_map) {
+        // 贴图条件不齐（尺寸不符 / 资源缺失）必须回退，不许留空白画面。
+        printf("VNView: map choices unavailable (style=%s items=%zu choices=%zu) -> list\n",
+               style.c_str(), content.menu_map.items.size(), choices.size());
+    }
+
     const int n = static_cast<int>(choices.size());
     const int panel_h = n * kChoiceRowH + kChoicePadY * 2;
     const int panel_y = kScreenH - kChoiceBottom - panel_h;

@@ -227,6 +227,14 @@ void playVoiceCallback(const std::string &asset_id, bool interrupt_previous,
     ctx->backend->audio()->playVoice(path, interrupt_previous);
 }
 
+// 系统动作只写输出参数：context 指向 runGame 栈上的 std::string，生命周期覆盖循环。
+void recordSystemAction(const std::string &action, void *context) {
+    if (context == nullptr) {
+        return;
+    }
+    *static_cast<std::string *>(context) = action;
+}
+
 void stopBgm(platform::PlatformBackend &backend) {
     platform::AudioSink *audio = backend.audio();
     if (audio != nullptr) {
@@ -280,8 +288,9 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
              const IResourceProvider &provider, const GamePack &pack, int slot,
              SaveBackend &settings_backend, SaveBackend &game_backend,
              GlobalState &global, std::string &warning,
-             std::string &fatal_message, shell::Shell &shell,
-             ShellViewRenderer &shell_renderer) {
+             std::string &fatal_message, std::string &system_action,
+             shell::Shell &shell, ShellViewRenderer &shell_renderer) {
+    system_action.clear();
     // 声明顺序保证析构顺序：view -> graph -> audio_ctx -> resolve_ctx，
     // 纹理随 view 一起先于 renderer / font 释放（后两者由 backend 持有）
     AssetResolveContext resolve_ctx(pack, pack.root);
@@ -293,6 +302,7 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
     VnView view(renderer, font, resolveAssetPath, &resolve_ctx,
                 playSeCallback, &audio_ctx, playBgmCallback, &audio_ctx,
                 reading_settings, playVoiceCallback, &audio_ctx);
+    view.setSystemAction(&recordSystemAction, &system_action);
     platform::AudioSink *audio = backend.audio();
     if (audio != nullptr) {
         audio->setVolumes(settings.bgm_volume, settings.se_volume);
@@ -455,6 +465,10 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
             }
 
             view.update(down, dt);
+            // 系统动作不回 core、不写存档；本帧立即退出游戏循环，按正常返回交给宿主。
+            if (!system_action.empty()) {
+                break;
+            }
             collectProgress(graph, view.stage(), seen_cgs, read_nodes);
             if (view.isFinished()) {
                 break;
@@ -553,6 +567,7 @@ int main(int argc, char **argv) {
         descriptor.root = packs[i].root;
         descriptor.title = packs[i].manifest.title;
         descriptor.font = packs[i].manifest.font;
+        descriptor.boot = packs[i].manifest.boot;
         descriptor.credits = packs[i].manifest.credits;
         descriptors.push_back(descriptor);
         // 包字体按包根解析；索引字体仍由下方 resolveContainerPath 按容器根解析
@@ -617,6 +632,9 @@ int main(int argc, char **argv) {
             }
         }
         ShellViewRenderer shell_renderer(renderer, font_handle, title_bg_path);
+        // boot=game 的一次性动作必须先取走：晚于 enterLoadGame/enterSaveGame
+        // 会让 pending_start_ 与 Shell 当前模式分叉，下一次输入误启动游戏。
+        shell::ShellAction pending_start = shell.consumePendingStart();
         while (backend.running()) {
             const platform::InputMask down = backend.pollInput(); // 每帧只采一次
             if (down & platform::kInputPlus) {
@@ -627,7 +645,13 @@ int main(int argc, char **argv) {
             const size_t prev_cursor = shell.view().cursor;
             shell::ShellInput input = shell::ShellInput::Confirm;
             bool has_input = false;
-            if (shell.view().mode == shell::ShellMode::Fatal) {
+            const bool starting_from_boot =
+                pending_start.kind == shell::ShellActionKind::StartGame;
+            shell::ShellAction action;
+            if (starting_from_boot) {
+                action = pending_start;
+                pending_start = shell::ShellAction();
+            } else if (shell.view().mode == shell::ShellMode::Fatal) {
                 if (down & (platform::kInputConfirm | platform::kInputCancel)) {
                     break;
                 }
@@ -652,8 +676,10 @@ int main(int argc, char **argv) {
             }
 
             bool fatal = false;
-            if (has_input) {
-                const shell::ShellAction action = shell.handle(input);
+            if (starting_from_boot || has_input) {
+                if (has_input) {
+                    action = shell.handle(input);
+                }
                 if (prev_mode == shell::ShellMode::PackSelect &&
                     shell.view().mode == shell::ShellMode::Title &&
                     prev_cursor < packs.size()) {
@@ -670,17 +696,30 @@ int main(int argc, char **argv) {
                         // VnView 的测宽 / wrapText 依赖有效字体：无字体不得进入游戏循环
                         fatal_message = "字体不可用，无法进入游戏";
                         fatal = true;
-                    } else if (pack == nullptr || !game_backend) {
+                    } else if (pack == nullptr) {
                         fatal_message = "选中的游戏包不可用";
                         fatal = true;
-                    } else if (!runGame(backend, renderer, font_handle, provider, *pack,
-                                        action.slot, *settings_backend, *game_backend,
-                                        global, warning, fatal_message, shell,
-                                        shell_renderer)) {
-                        fatal = true;
                     } else {
-                        shell.setGlobalState(global);
-                        shell.notifyGameReturned();
+                        // StartGame / LoadGame 统一按 action.pack_root 绑定；
+                        // bindPack 可重复调用，skip-Title 路径也在此完成首次绑定。
+                        bindPack(shell, *pack, save_path, storage_ok, backend,
+                                 game_backend, global, warning);
+                        std::string system_action;
+                        if (!runGame(backend, renderer, font_handle, provider, *pack,
+                                     action.slot, *settings_backend, *game_backend,
+                                     global, warning, fatal_message, system_action,
+                                     shell, shell_renderer)) {
+                            fatal = true;
+                        } else {
+                            shell.setGlobalState(global);
+                            if (system_action == "load") {
+                                shell.enterLoadGame();
+                            } else if (system_action == "quit") {
+                                break; // 包内退出：正常结束，不写 fatal
+                            } else {
+                                shell.notifyGameReturned();
+                            }
+                        }
                     }
                 }
             }
