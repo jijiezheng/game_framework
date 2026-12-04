@@ -12,6 +12,8 @@
 #include "test_restore_roundtrip.cpp"
 // 背景过渡纯逻辑单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_background_fade.cpp"
+// 样例包字体覆盖度单测同样并入本翻译单元，不新增 CMake 源文件
+#include "test_font_coverage.cpp"
 // 样例包单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_sample_pack.cpp"
 // 平台层文件 SaveBackend 单测同样并入本翻译单元

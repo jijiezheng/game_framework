@@ -338,6 +338,7 @@ id 只要全局唯一即可，但**保持可读性**对排查兜底链、死端�
 
 游戏包 `font/NotoSansSC.otf`（路径由 `manifest.font` 指定），表现层以 **30px** 打开。
 
+- **字体必须覆盖框架菜单文案的字符**（`source/shell/shell.h` 的 `kTitleItems` 及提示文字都是中文：`新游戏/读取/鉴赏/设置/制作人员/退出` 等）。缺字形时 `TTF_RenderUTF8_Blended` 画不出文字，但字体句柄非空，不会触发"无字体纯色"兜底，真机表现为「程序能开、菜单全空」。子集化时务必把菜单字符一起保留；`tests/test_font_coverage.cpp` 会校验样例包字体。
 - 全量 CJK 字体约 10 MB，之前是 `.nro` 体积的主要来源；迁出后它只占游戏包体积。要压体积就做子集化（只保留剧本用到的字符），能降到 1–2 MB。
 - 剧本文本必须是 **UTF-8**。
 
@@ -702,10 +703,11 @@ if (step.kind == StepResult::Kind::NeedAdvance) {
 ```
 examples/sample_gamepack/
 ├── manifest.json              title=sample, format_version=1, framework_min=3.1.0
-│                              entry=script/story.graph.json, font=font/sample.otf
+│                              entry=script/story.graph.json, font=font/sample_zh.ttf
 │                              bg_dir=gfx/bg/, audio_dir=audio/, assets 映射三类资源
 ├── script/story.graph.json    极小 v3.1 剧本图（5 节点 / 6 边）
-├── font/sample.otf            Noto Sans SC 子集（ASCII U+0020-007E），附 OFL.txt 许可
+├── font/sample.otf            ASCII 子集（U+0020-007E），仅作子集化示例，不用于菜单
+├── font/sample_zh.ttf         菜单字体：Noto Sans SC 静态化，覆盖中文 shell 文案，附 OFL.txt 许可
 ├── gfx/bg/sample_bg.png       64x36 纯色占位背景
 └── audio/
     ├── bgm_sample.wav         0.2 s / 8-bit / 单声道

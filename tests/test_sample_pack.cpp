@@ -56,7 +56,7 @@ TEST(sample_pack_manifest_loads) {
     CHECK(pack.manifest.format_version == 1);
     CHECK(pack.manifest.title == "sample");
     CHECK(pack.manifest.entry == "script/story.graph.json");
-    CHECK(pack.manifest.font == "font/sample.otf");
+    CHECK(pack.manifest.font == "font/sample_zh.ttf");
 }
 
 TEST(sample_pack_assets_resolve_and_exist) {
