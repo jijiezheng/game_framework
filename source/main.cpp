@@ -114,10 +114,11 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    VnView view(ren, font);
     // 图由这里加载并校验，VnView::load 直接消费它，不再重复读文件 / 解析。
-    // graph 是局部对象，生命周期覆盖 view（Stage 持有指向它的裸指针）。
+    // graph 必须先于 view 声明：局部对象按声明的逆序析构，
+    // 这样 view（及其内部 Stage）先销毁，graph 生命周期完整覆盖 view（裸指针契约）。
     Graph graph;
+    VnView view(ren, font);
     if (!LoadGraphFromPack(pack, provider, graph, err) || !view.load(graph)) {
         // 停在错误画面上，方便实机上看清失败原因
         const std::string message = err.empty() ? view.lastError() : err;
