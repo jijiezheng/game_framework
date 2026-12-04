@@ -30,6 +30,9 @@ TEST(reading_pace_auto_advance_threshold) {
     CHECK(pace.shouldAutoAdvance(799) == false);
     CHECK(pace.shouldAutoAdvance(1) == true);
     CHECK(pace.shouldAutoAdvance(1500) == true);
+    // 命中后必须归零：若不归零，1499 会与旧的 1500 累计而立即命中
+    CHECK(pace.shouldAutoAdvance(1499) == false);
+    CHECK(pace.shouldAutoAdvance(1) == true);
 }
 
 TEST(reading_pace_input_resets_timer) {
