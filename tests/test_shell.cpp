@@ -411,7 +411,7 @@ TEST(shell_credits_fallback_and_pack_lines) {
     }
 }
 
-TEST(shell_slot_occupancy_and_pack_isolation) {
+TEST(shell_slot_occupancy_display) {
     MemorySaveBackend backend;
     shell::Shell ui(backend);
     std::string error;
