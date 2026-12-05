@@ -585,18 +585,6 @@ void VnView::renderHud() {
     snprintf(left, sizeof(left), "%s  %zu/%zu", mStage.nodeId().c_str(),
              mStage.page() + 1, mStage.pageCount());
     drawText(mRen, mFont, left, kTextX, kHudY, dim);
-
-    // 右：按键提示
-    const char *hint = "A:翻页  B:末页  X:存档";
-    if (mStage.kind() == StepResult::Kind::NeedChoice) {
-        hint = "上下:选择  A:确认  B:末页  X:存档";
-    } else if (mStage.kind() == StepResult::Kind::Ended) {
-        hint = "A:结束  X:存档";
-    }
-    int w = 0;
-    int h = 0;
-    TTF_SizeUTF8(mFont, hint, &w, &h);
-    drawText(mRen, mFont, hint, kTextX + kTextW - w, kHudY, dim);
 }
 
 void VnView::renderEnding() {
