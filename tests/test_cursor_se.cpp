@@ -1,8 +1,8 @@
 // test_cursor_se.cpp —— 选项焦点移动音效（光标音）host 单测
 //
 // 本文件由 test_main.cpp 直接 #include，不加入 tests/CMakeLists.txt 的源文件列表。
-// 接线点固定在 #include "test_line_cursor_restore.cpp" 之后；后续任务（T2/T3）将定义
-// helper（MakeChoiceFanout / RecordCursorPlay 等）并复用，因此不要移动该 include。
+// 接线点固定在 #include "test_line_cursor_restore.cpp" 之后；T2 已在本文件定义
+// helper（MakeChoiceFanout / RecordCursorPlay 等），T3 复用，因此不要移动该 include。
 #include "test_harness.h"
 
 #include <limits>
@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "core/graph.h"
+#include "core/machine.h"
+#include "core/manager.h"
 #include "core/types.h"
 #include "presentation/content.h"
 #include "presentation/stage.h"
@@ -84,6 +86,18 @@ void RecordCursorPlay(const std::string &id, double volume, void *ctx) {
     CursorPlayRecord *record = static_cast<CursorPlayRecord *>(ctx);
     record->ids.push_back(id);
     record->volumes.push_back(volume);
+}
+
+// 玩法侧：停在 NeedChoice 节点直接写槽位，不推进游标、不改变焦点。
+void SaveAtChoiceCursor(const Graph &graph, RoundtripSaveBackend &backend, int slot,
+                        CursorPlayRecord *plays) {
+    Stage play(StageLayout{30, 3, 1}, FixedMeasure, nullptr, RecordCursorPlay, plays);
+    CHECK(play.load(graph));
+    CHECK(play.kind() == StepResult::Kind::NeedChoice);
+    CHECK(play.nodeId() == "S_01");
+    CHECK(play.choiceIndex() == 0);
+    CHECK(plays->ids.empty());
+    CHECK(CommitSlotSave(backend, slot, play.session()) == Status::Ok);
 }
 
 } // namespace
@@ -315,4 +329,39 @@ TEST(cursor_se_does_not_interfere_with_node_cue) {
         }
     }
     CHECK(enter_count == 1);
+}
+
+TEST(cursor_se_restore_silent_then_input) {
+    Graph graph = MakeChoiceFanout(
+        "{\"dialogue\":{\"text\":\"a\"},\"interaction\":{\"cursorSe\":{\"assetId\":\"se_cur\"}}}",
+        3, {});
+    RoundtripSaveBackend backend;
+    {
+        CursorPlayRecord played;
+        SaveAtChoiceCursor(graph, backend, 20, &played);
+    }
+
+    CursorPlayRecord restored_plays;
+    Stage restored(StageLayout{30, 3, 1}, FixedMeasure, nullptr,
+                   RecordCursorPlay, &restored_plays);
+    // 真机读档顺序：attach → LoadSlotSave → StepUntilSuspendOrEnd → onAfterRestore。
+    restored.attach(graph);
+    CHECK(LoadSlotSave(backend, 20, restored.session()) == Status::Ok);
+    StepResult step = StepUntilSuspendOrEnd(restored.session());
+    CHECK(step.kind == StepResult::Kind::NeedChoice);
+    CHECK(step.node_id == "S_01");
+    CHECK(restored.onAfterRestore(step));
+    CHECK(restored.nodeId() == "S_01");
+    CHECK(restored.choiceIndex() == 0);
+    // 恢复瞬间零播放：onAfterRestore 不调用 handle，光标音不在恢复路径触发。
+    CHECK(restored_plays.ids.empty());
+    CHECK(restored_plays.volumes.empty());
+
+    // 恢复后首次方向键才播放一次，且回调参数来自恢复出的 content。
+    CHECK(restored.handle(StageInput::ChoiceDown));
+    CHECK(restored.choiceIndex() == 1);
+    CHECK(restored_plays.ids.size() == 1);
+    CHECK(restored_plays.ids.size() == 1 && restored_plays.ids[0] == "se_cur");
+    CHECK(restored_plays.volumes.size() == 1);
+    CHECK(restored_plays.volumes.size() == 1 && restored_plays.volumes[0] == 1.0);
 }
