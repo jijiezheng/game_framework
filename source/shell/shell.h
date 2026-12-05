@@ -19,6 +19,8 @@ struct PackDescriptor {
     std::string font;
     std::string boot = "menu";  // "menu" | "game"；"game" 表示启动后直接进游戏
     std::vector<CreditLine> credits;
+    bool playable = true;       // false 仅当存在阻断级问题
+    std::string block_reason;   // 单行摘要，如 "[E] PACK_ENTRY_UNREADABLE script/x.json"
 };
 
 enum class ShellMode {
@@ -166,7 +168,23 @@ class Shell {
             error = view_.error;
             return false;
         }
+        // 多包全部不可玩时没有可进入的目标，直接 Fatal；单包由下方分支的守卫处理
+        if (packs.size() > 1) {
+            bool any_playable = false;
+            for (size_t i = 0; i < packs.size(); ++i) {
+                if (packs[i].playable) {
+                    any_playable = true;
+                    break;
+                }
+            }
+            if (!any_playable) {
+                return FailBoot(error, packs[0].block_reason);
+            }
+        }
         if (packs.size() == 1) {
+            if (!packs[0].playable) {
+                return FailBoot(error, packs[0].block_reason);
+            }
             SelectPack(0);
             if (packs[0].boot == "game") {
                 // 跳过标题：必须先选包并进入 Game，再由平台消费待启动动作
@@ -180,7 +198,11 @@ class Shell {
 
         view_.mode = ShellMode::PackSelect;
         for (size_t i = 0; i < packs_.size(); ++i) {
-            view_.items.push_back(packs_[i].title);
+            if (!packs_[i].playable) {
+                view_.items.push_back("[!] " + packs_[i].title);
+            } else {
+                view_.items.push_back(packs_[i].title);
+            }
         }
         view_.cursor = 0;
         return true;
@@ -295,6 +317,14 @@ class Shell {
     }
 
   private:
+    // 不可玩包统一进入 Fatal：block_reason 为空时用与空包列表一致的兜底文案
+    bool FailBoot(std::string &error, const std::string &reason) {
+        view_.mode = ShellMode::Fatal;
+        view_.error = reason.empty() ? "no playable packs found" : reason;
+        error = view_.error;
+        return false;
+    }
+
     void Cycle(int delta) {
         if (view_.items.empty()) {
             return;
@@ -439,6 +469,10 @@ class Shell {
         switch (view_.mode) {
             case ShellMode::PackSelect:
                 if (view_.cursor < packs_.size()) {
+                    if (!packs_[view_.cursor].playable) {
+                        view_.error = packs_[view_.cursor].block_reason;
+                        break;
+                    }
                     SelectPack(view_.cursor);
                     if (packs_[view_.cursor].boot == "game") {
                         // 与单包跳过路径一致：先 SelectPack + EnterGame，再交付 StartGame
