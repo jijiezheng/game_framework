@@ -107,6 +107,15 @@ inline ChoiceRect MapRectToScreen(const std::vector<int> &rect, int screen_w, in
     return out;
 }
 
+// 贴图模式下的标签绘制决策：底图自带按钮文字时作者可设 showChoiceLabels=false
+// 关闭 core choice label 的叠加；空 label 一律不绘制（避免画出空白或多余括号）。
+inline bool ShowMapChoiceLabel(const ContentView &view, const std::string &label) {
+    if (label.empty() || !view.menu_map.show_choice_labels) {
+        return false;
+    }
+    return true;
+}
+
 inline std::string SystemActionFor(const ContentView &view, std::size_t index) {
     if (index >= view.interaction.choice_actions.size()) {
         return std::string();

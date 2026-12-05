@@ -138,6 +138,8 @@ struct MenuMapView {
     std::string map_asset_id;
     std::string focus_asset_id;
     std::vector<MenuMapItemView> items;
+    // 贴图模式下是否叠加绘制 core 的 choice label。底图自带按钮文字时设 false。
+    bool show_choice_labels = true;
     bool present = false;
 };
 
@@ -555,6 +557,7 @@ inline MenuMapView parseMenuMap(const json &root) {
     out.present = true;
     out.map_asset_id = detail::str(*menu, "mapAssetId");
     out.focus_asset_id = detail::str(*menu, "focusAssetId");
+    out.show_choice_labels = detail::boolean(*menu, "showChoiceLabels", true);
     const json *items = member(*menu, "items");
     if (items == nullptr || !items->is_array()) {
         return out;

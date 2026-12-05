@@ -16,6 +16,7 @@ namespace {
 using presentation::ChoiceRect;
 using presentation::ContentView;
 using presentation::MapRectToScreen;
+using presentation::ShowMapChoiceLabel;
 using presentation::SystemActionFor;
 using presentation::UseMapChoiceRendering;
 
@@ -44,6 +45,26 @@ TEST(choice_render_map_mode_conditions) {
 
 TEST(choice_render_map_accepts_hotspot_map) {
     CHECK(UseMapChoiceRendering(makeMapView("hotspot_map", 5), 5, true));
+}
+
+TEST(choice_render_map_label_switch) {
+    ContentView view = makeMapView("map", 1);
+    // 默认绘制 core 的 choice label
+    CHECK(ShowMapChoiceLabel(view, "新游戏"));
+    // 空 label 不绘制（无论开关取值）
+    CHECK(!ShowMapChoiceLabel(view, ""));
+
+    view.menu_map.show_choice_labels = false;
+    CHECK(!ShowMapChoiceLabel(view, "新游戏"));
+    CHECK(!ShowMapChoiceLabel(view, ""));
+}
+
+TEST(choice_render_map_label_switch_independent_of_style) {
+    // 该开关只在贴图模式被消费；纯函数本身只按 view 字段与 label 判定
+    ContentView list_view = makeMapView("list", 1);
+    CHECK(ShowMapChoiceLabel(list_view, "x"));
+    list_view.menu_map.show_choice_labels = false;
+    CHECK(!ShowMapChoiceLabel(list_view, "x"));
 }
 
 TEST(choice_render_rect_mapping_5) {

@@ -161,6 +161,27 @@ TEST(presentation_parse_menu_map_ignores_interaction_scoped) {
     CHECK(!view.menu_map.present);
 }
 
+TEST(presentation_parse_menu_map_show_choice_labels_defaults_true) {
+    const std::string raw = R"({"menuMap":{"mapAssetId":"m","items":[]}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.menu_map.present);
+    CHECK(view.menu_map.show_choice_labels);
+}
+
+TEST(presentation_parse_menu_map_show_choice_labels_false) {
+    const std::string raw = R"({"menuMap":{"showChoiceLabels":false,"items":[]}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.menu_map.present);
+    CHECK(!view.menu_map.show_choice_labels);
+}
+
+TEST(presentation_parse_menu_map_show_choice_labels_non_bool_falls_back_true) {
+    const std::string raw = R"({"menuMap":{"showChoiceLabels":"false","items":[]}})";
+    const ContentView view = parseContent(raw);
+    CHECK(view.menu_map.present);
+    CHECK(view.menu_map.show_choice_labels);
+}
+
 TEST(presentation_parse_menu_map_invalid_rect_skips_item) {
     const std::string raw = R"({"menuMap":{"mapAssetId":"menu_map","items":[{"label":"A","node":"N","target":"T","rect":[0,715,326]}]}})";
     const ContentView view = parseContent(raw);

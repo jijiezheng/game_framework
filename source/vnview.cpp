@@ -513,13 +513,18 @@ void VnView::renderChoices() {
             if (mapped.w <= 0 || mapped.h <= 0) {
                 continue;
             }
-            SDL_Color color = view.selectable
-                                  ? SDL_Color{236, 240, 252, 255}
-                                  : SDL_Color{120, 126, 140, 255};
             std::string label = view.label;
             if (!view.selectable && !view.locked_hint.empty()) {
                 label += "（" + view.locked_hint + "）";
             }
+            // 底图自带按钮文字时作者设 showChoiceLabels=false 关闭叠加；
+            // 空 label 也不绘制（纯函数判定，便于 host 单测覆盖）。
+            if (!presentation::ShowMapChoiceLabel(content, label)) {
+                continue;
+            }
+            SDL_Color color = view.selectable
+                                  ? SDL_Color{236, 240, 252, 255}
+                                  : SDL_Color{120, 126, 140, 255};
             int text_w = 0;
             int text_h = 0;
             TTF_SizeUTF8(mFont, label.c_str(), &text_w, &text_h);
