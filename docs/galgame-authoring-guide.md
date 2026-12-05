@@ -970,6 +970,26 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 - 有动作的选项**不提交 core、不推进状态、不写存档**；`load` / `quit` 由宿主 Shell 处理。
 - `choiceActions` 属表现层版本约定，核心不认识它，不提升 `format_version`；包内 STITLE 的“続きから / ゲーム終了”即分别用 `load` / `quit` 实现。
 
+### 13.8 焦点移动音 `interaction.cursorSe`
+
+方向键切换选项、焦点**实际变化**时播放一条音效（光标音）。写在 `interaction` 内：
+
+```json
+"interaction": {
+  "choiceStyle": "map",
+  "cursorSe": { "assetId": "se_cursor", "volume": 0.7 }
+}
+```
+
+- `assetId`：音效资源 id，必须注册到 `manifest.assets`；**只认 `assetId`**，不认 `asset_id` 蛇形别名。
+- `volume`：可选，0..1 倍率，缺省 `1.0`；非数字 / 超出范围会钳到 `[0,1]`。最终音量还会乘全局 `se_volume`（`settings`）。
+- **触发时机**：仅当 `ChoiceUp` / `ChoiceDown` 使焦点索引真正改变时播放一次；单选项、空选项、索引不变（如按到边界回绕到自身）时不播。焦点移到 `selectable=false` 的锁定项**也播放**（光标移动与能否确认无关）；在该项按确认不提交、不额外播放光标音。
+- **与节点级 SE 的区别**：`audio.seList` 在进入节点 / 台词行时经 cue 调度器触发；`cursorSe` 只在焦点移动时直接调用播放回调，不经过 cue 的 `triggered` 标记与快进补播。但「恢复静默」仍适用——恢复路径不调用焦点移动处理，因此不播放（见下一条）。
+- **恢复静默**：读档 / 回溯恢复时不播放；恢复完成后玩家第一次方向键输入才触发。
+- ⚠️ **输入边界**：当前框架**没有鼠标输入**，选项切换只由方向键（↑/↓）驱动。此字段实现的是「焦点移动音」，语义等价于原游戏的鼠标悬停音（焦点变化播一次），但**不是真正的鼠标悬停检测**。真悬停需平台输入扩展，属独立里程碑。
+- 未声明 `cursorSe` 或 `assetId` 为空时不播放、不报错；`cursorSe` 不是对象时按未声明处理。特别注意：必须写在 `interaction` 内——裸写在 `content` 根不带 `interaction` 包装不会生效。
+- `cursorSe` 属表现层版本约定，核心不解析、`content` 原样透传，不提升 `format_version`。
+
 ---
 
 ## 14. 平台后端与 M5 边界

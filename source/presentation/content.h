@@ -117,6 +117,14 @@ struct DialogueView {
     std::vector<LineEventView> line_events;
 };
 
+// 选项焦点移动音（光标音）：interaction.cursorSe = { "assetId": ..., "volume": ... }。
+// 未声明 / 非对象时 present=false；volume 缺省 1.0，解析期钳到 [0,1]。
+struct CursorSeSpec {
+    std::string asset_id;
+    double volume = 1.0;
+    bool present = false;
+};
+
 struct InteractionView {
     std::string choice_style = "list";
     std::string map_asset_id;
@@ -125,6 +133,7 @@ struct InteractionView {
     bool allow_auto = true;
     bool allow_history = true;
     bool present = false;
+    CursorSeSpec cursor_se;
 };
 
 struct MenuMapItemView {
@@ -490,6 +499,19 @@ inline InteractionView parseInteraction(const json &root) {
     out.allow_skip = detail::boolean(*interaction, "allowSkip", true);
     out.allow_auto = detail::boolean(*interaction, "allowAuto", true);
     out.allow_history = detail::boolean(*interaction, "allowHistory", true);
+    const json *cursor_se = member(*interaction, "cursorSe");
+    if (cursor_se != nullptr && cursor_se->is_object()) {
+        out.cursor_se.present = true;
+        out.cursor_se.asset_id = detail::str(*cursor_se, "assetId");
+        out.cursor_se.volume = detail::number(*cursor_se, "volume", 1.0);
+        if (!std::isfinite(out.cursor_se.volume)) {
+            out.cursor_se.volume = 1.0;
+        } else if (out.cursor_se.volume < 0.0) {
+            out.cursor_se.volume = 0.0;
+        } else if (out.cursor_se.volume > 1.0) {
+            out.cursor_se.volume = 1.0;
+        }
+    }
     return out;
 }
 

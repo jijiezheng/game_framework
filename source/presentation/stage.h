@@ -279,7 +279,16 @@ public:
                 }
                 const int n = static_cast<int>(mStep.choices.size());
                 const int dir = (input == StageInput::ChoiceUp) ? n - 1 : 1;
+                const int before = mChoiceIndex;
                 mChoiceIndex = (mChoiceIndex + dir) % n;
+                // 焦点音只在索引真的变化时直接走注入的 PlaySeFn；不经过 cue 调度器，
+                // 避免 triggered 标记吞掉后续移动音或被快进补播。锁定项仍可成为焦点。
+                if (mChoiceIndex != before && mPlay != nullptr &&
+                    mContent.interaction.cursor_se.present &&
+                    !mContent.interaction.cursor_se.asset_id.empty()) {
+                    mPlay(mContent.interaction.cursor_se.asset_id,
+                          mContent.interaction.cursor_se.volume, mPlayContext);
+                }
                 return true;
             }
             if (input == StageInput::SkipToEnd) {
