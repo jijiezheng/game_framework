@@ -25,3 +25,12 @@ bool FilesystemResourceProvider::read(const std::string &path, std::string &out)
     }
     return ok;
 }
+
+bool FilesystemResourceProvider::exists(const std::string &path) const {
+    FILE *file = std::fopen(path.c_str(), "rb");
+    if (file == nullptr) {
+        return false;
+    }
+    std::fclose(file);
+    return true;
+}
