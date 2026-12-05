@@ -16,7 +16,7 @@
 #include "test_line_cursor.cpp"
 // 句级事件 / 分段静默 / 恢复定位单测复用上述 helper，必须在其后并入
 #include "test_line_cursor_restore.cpp"
-// 光标音单测复用上述 helper；T1 一次性接在最终位置，后续任务只读复用其 helper
+// 光标音单测复用上述 helper；T1 一次性接在既定接线点，后续任务只读复用其 helper
 #include "test_cursor_se.cpp"
 // 背景过渡纯逻辑单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_background_fade.cpp"
