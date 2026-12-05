@@ -114,6 +114,7 @@ line, jp, zh, off, source_offs
 - `content.menuMap`（位于 `content` **根**，与 `interaction` 同级，不在 `interaction` 内）与 `interaction.choiceActions` 同属**表现层版本相关约定**，不属于核心契约；核心不解析这两个字段，`content` 继续原样不透明透传，也不因此提升 `format_version`（仍为 `1`）。
   - `menuMap` 含 `mapAssetId` / `focusAssetId` / `items[]`；`items[].rect` 可为 5 元素 `[style,x1,y1,x2,y2]`（1024×768 源坐标空间，按 `lround` 缩放到 1280×720 输出），也接受 4 元素 `[x,y,w,h]`。
   - `choiceActions` 为字符串数组，与 core `choices` 按 index 对齐；白名单仅 `"load"` / `"quit"`，未知值按普通选项处理。
+  - `interaction.cursorSe`（`{ "assetId": string, "volume": number }`）为焦点移动音：方向键切换选项且焦点实际变化时播放一次，恢复路径静默；属表现层版本约定，核心不解析、不提升 `format_version`。
 
 ### 3.4 禁止事项
 
