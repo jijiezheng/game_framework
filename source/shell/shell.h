@@ -317,10 +317,14 @@ class Shell {
     }
 
   private:
-    // 不可玩包统一进入 Fatal：block_reason 为空时用与空包列表一致的兜底文案
+    // 不可玩包原因兜底：与空包列表同文案；FailBoot 与 OnConfirm 共用，保证底栏永不空白
+    static std::string SafeBlockReason(const std::string &reason) {
+        return reason.empty() ? "no playable packs found" : reason;
+    }
+
     bool FailBoot(std::string &error, const std::string &reason) {
         view_.mode = ShellMode::Fatal;
-        view_.error = reason.empty() ? "no playable packs found" : reason;
+        view_.error = SafeBlockReason(reason);
         error = view_.error;
         return false;
     }
@@ -470,7 +474,7 @@ class Shell {
             case ShellMode::PackSelect:
                 if (view_.cursor < packs_.size()) {
                     if (!packs_[view_.cursor].playable) {
-                        view_.error = packs_[view_.cursor].block_reason;
+                        view_.error = SafeBlockReason(packs_[view_.cursor].block_reason);
                         break;
                     }
                     SelectPack(view_.cursor);

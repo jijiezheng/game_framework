@@ -625,7 +625,7 @@ D2_G00 → D2_J01 → D2_G00 ↺
 
 | 级别 | 码 | 条件 | 后果 |
 | --- | --- | --- | --- |
-| Error（阻断） | `PACK_ENTRY_UNREADABLE` | `manifest.entry` 指向的文件读不到 | 包不可玩，启动即 Fatal |
+| Error（阻断） | `PACK_ENTRY_UNREADABLE` | `manifest.entry` 指向的文件读不到 | 包不可玩：多包混合时该包标 `[!]` 且选中后被拦截；仅单包或全部包都坏时启动即 Fatal |
 | Error（阻断） | `PACK_NO_FONT` | 三级字体回退（索引 `font` → 第一个非空包的 `manifest.font` → 单包回退）全空，或选中的字体 `loadFont` 失败 | 启动即 Fatal（框架在选完字体后统一判定，不是进游戏才报） |
 | Warning（只日志） | `PACK_FONT_UNREADABLE` | `manifest.font` 非空但文件读不到；其他包或索引字体可能兜底 | 仅日志计数，不阻断 |
 | Warning（只日志） | `PACK_ASSET_UNREADABLE` | `manifest.assets` 中某路径读不到 | 仅日志计数，不阻断 |

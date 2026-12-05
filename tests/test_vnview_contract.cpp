@@ -257,6 +257,16 @@ TEST(main_wires_validate_pack_files) {
     CHECK(contains(source, "ValidatePackFiles("));
 }
 
+TEST(main_keeps_full_report_for_fatal_screen) {
+    const std::string source = readSource("source/main.cpp");
+    CHECK(contains(source, "pack_fatal_reports"));
+    const std::string::size_type boot = source.find("shell.boot(");
+    const std::string::size_type replace = source.find("fatal_message = pack_fatal_reports", boot);
+    CHECK(boot != std::string::npos);
+    CHECK(replace != std::string::npos);
+    CHECK(replace > boot);
+}
+
 TEST(main_wires_validate_graph_at_game_entry) {
     const std::string source = readSource("source/main.cpp");
     const std::string::size_type load_graph = source.find("LoadGraphFromPack(");

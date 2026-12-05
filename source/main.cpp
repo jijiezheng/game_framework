@@ -569,6 +569,7 @@ int main(int argc, char **argv) {
 
     std::vector<GamePack> packs;
     std::vector<std::string> pack_block_reasons;
+    std::vector<std::string> pack_fatal_reports;  // 完整报告供 Fatal 屏显示；block_reason 仍只放单行摘要
     int validation_warnings = 0;
     if (!startup_failed) {
         // 只有索引文件不存在才回退单包；索引存在且解析成功但 packs 为空是配置错误
@@ -592,11 +593,13 @@ int main(int argc, char **argv) {
                 const PackValidationReport report =
                     ValidatePackFiles(pack, provider, resolvePackResourcePath);
                 validation_warnings += report.WarningCount();
-                // block_reason 只放一行摘要：FormatValidationReport 每行以 \n 结尾
-                const std::string summary = FormatValidationReport(report);
-                const std::string::size_type newline = summary.find('\n');
+                // 完整报告留给 Fatal 屏；block_reason 只放一行摘要（每行以 \n 结尾）
+                const std::string full_report = FormatValidationReport(report);
+                const std::string::size_type newline = full_report.find('\n');
                 pack_block_reasons.push_back(newline == std::string::npos
-                                                 ? summary : summary.substr(0, newline));
+                                                 ? full_report
+                                                 : full_report.substr(0, newline));
+                pack_fatal_reports.push_back(full_report);
                 packs.push_back(pack);
             }
         }
@@ -667,6 +670,13 @@ int main(int argc, char **argv) {
     }
     if (!startup_failed && !shell.boot(descriptors, fatal_message)) {
         startup_failed = true;
+        // shell 只回传单行 block_reason；Fatal 屏按 §4.4/§4.5 显示完整格式化报告。
+        for (size_t i = 0; i < pack_block_reasons.size(); ++i) {
+            if (!pack_block_reasons[i].empty() && fatal_message == pack_block_reasons[i]) {
+                fatal_message = pack_fatal_reports[i];
+                break;
+            }
+        }
     }
 
     int result = 0;

@@ -124,7 +124,7 @@
 > 验证包可玩性检查与分级提示。分级固定：`PACK_ENTRY_UNREADABLE` / `PACK_NO_FONT` 为 Error（阻断），`PACK_FONT_UNREADABLE` / `PACK_ASSET_UNREADABLE` 为 Warning（只写日志）；warning 汇总为 `sdmc:/game_dev.log` 中的 `V1 warnings=N`，不刷屏。图校验在进游戏时执行。本节需按序号临时改造 SD 卡上的包，验完恢复。
 
 - [ ] **9.1** 放入 `manifest.entry` 指向文件不存在的包（或临时删掉该 entry 文件）→ 启动即 Fatal 屏，屏上按 `[E] PACK_ENTRY_UNREADABLE <entry 路径>` 列出该码。
-- [ ] **9.2** 放入资源缺失的包（`manifest.assets` 中某路径不存在）→ 正常进入游戏，屏幕无告警刷屏；日志 `sdmc:/game_dev.log` 有 `V1 warnings=N` 且含 `PACK_ASSET_UNREADABLE`。
+- [ ] **9.2** 放入资源缺失的包（`manifest.assets` 中某路径不存在）→ 正常进入游戏，屏幕无告警刷屏；日志 `sdmc:/game_dev.log` 有 `V1 warnings=N`（N≥1）。按设计 warning 只汇总计数，不向日志写单个告警码，因此日志中**不会**出现 `PACK_ASSET_UNREADABLE`；不要把它当作失败条件。
 - [ ] **9.3** 多包一好一坏（坏包缺 entry）→ 坏包在包选择列表带 `[!]` 前缀，选中后底栏显示阻断原因且**无法进入**；好包能正常进入。
 - [ ] **9.4** 剧本含 error（如把某条边的 `target_id` 改成不存在的节点）→ 包选择菜单不预告，点进游戏时才进 Fatal 屏，屏上列出 `INVALID_EDGE_TARGET` 等码。
 - [ ] **9.5** 只有 warning 的旧包（如图有多条 warning、资源齐全）→ 正常进入游戏，屏幕无告警刷屏；日志有 `V1 warnings=N`。

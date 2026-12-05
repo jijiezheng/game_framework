@@ -806,6 +806,21 @@ TEST(shell_confirm_on_unplayable_pack_is_blocked) {
     CHECK(ui.view().error == reason);
 }
 
+TEST(shell_confirm_on_unplayable_pack_without_reason_shows_fallback) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    std::vector<shell::PackDescriptor> packs;
+    packs.push_back(MakeUnplayablePack("packs/broken", "Broken", ""));
+    packs.push_back(MakePack("packs/alpha", "Alpha"));
+
+    CHECK(ui.boot(packs, error));
+    const shell::ShellAction action = ui.handle(shell::ShellInput::Confirm);
+    CHECK(action.kind == shell::ShellActionKind::None);
+    CHECK(ui.view().mode == shell::ShellMode::PackSelect);
+    CHECK(ui.view().error == "no playable packs found");
+}
+
 TEST(shell_confirm_on_playable_pack_still_works) {
     MemorySaveBackend backend;
     shell::Shell ui(backend);
