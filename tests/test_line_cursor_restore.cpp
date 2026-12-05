@@ -377,6 +377,141 @@ TEST(line_events_restore_applies_cg_without_audio) {
     CHECK(restored_voice.count == 0);
 }
 
+// 回归：line 0 声明的 CG 是持续视觉字段，正常推进会保留到后续无声明行。
+// 读档恢复必须复现同样的累积结果，而不是只应用游标所在行的声明。
+TEST(line_events_restore_replays_persistent_cg_before_cursor) {
+    Graph graph = MakeChoiceChain({
+        "{\"dialogue\":{\"text\":\"aaa\\nbbb\\nccc\",\"lineEvents\":["
+        "{\"line\":0,\"scene\":{\"cg\":{\"assetId\":\"cg_0\"}}}]}}",
+        "{\"dialogue\":{\"text\":\"end\"}}"});
+    RoundtripSaveBackend backend;
+    {
+        PlayRecord plays;
+        BgmRecord bgm;
+        VoiceRecord voice;
+        Stage play(StageLayout{30, 1, 1}, FixedMeasure, nullptr, RecordPlay, &plays,
+                   RecordBgm, &bgm, RecordVoice, &voice);
+        CHECK(play.load(graph));
+        CHECK(play.presentation().cg_asset_id == "cg_0");
+        CHECK(play.handle(StageInput::Advance));
+        CHECK(play.lineCursor() == 1);
+        CHECK(play.presentation().cg_asset_id == "cg_0");
+        CHECK(play.handle(StageInput::Advance));
+        CHECK(play.lineCursor() == 2);
+        CHECK(play.presentation().cg_asset_id == "cg_0");
+        CHECK(CommitSlotSave(backend, 8, play.session()) == Status::Ok);
+    }
+
+    PlayRecord restored_plays;
+    BgmRecord restored_bgm;
+    VoiceRecord restored_voice;
+    Stage restored(StageLayout{30, 1, 1}, FixedMeasure, nullptr,
+                   RecordPlay, &restored_plays, RecordBgm, &restored_bgm,
+                   RecordVoice, &restored_voice);
+    LoadThenRestore(graph, backend, 8, restored);
+    CHECK(restored.lineCursor() == 2);
+    // 回归点：游标 2 无 CG 声明，但 line 0 的持续 CG 必须在恢复帧重建
+    CHECK(restored.presentation().cg_asset_id == "cg_0");
+    CHECK(restored_plays.ids.empty());
+    CHECK(restored_bgm.events.empty());
+    CHECK(restored_voice.count == 0);
+}
+
+// 覆盖两点：后行 CG 覆盖前行；游标之后的 CG 不得提前应用。
+TEST(line_events_restore_cg_uses_latest_at_or_before_cursor) {
+    Graph graph = MakeChoiceChain({
+        "{\"dialogue\":{\"text\":\"one\\ntwo\\nthree\",\"lineEvents\":["
+        "{\"line\":0,\"scene\":{\"cg\":{\"assetId\":\"cg_0\"}}},"
+        "{\"line\":2,\"scene\":{\"cg\":{\"assetId\":\"cg_2\"}}}]}}",
+        "{\"dialogue\":{\"text\":\"end\"}}"});
+    RoundtripSaveBackend backend;
+    {
+        PlayRecord plays;
+        Stage play(StageLayout{30, 1, 1}, FixedMeasure, nullptr, RecordPlay, &plays);
+        CHECK(play.load(graph));
+        CHECK(play.handle(StageInput::Advance));
+        CHECK(play.lineCursor() == 1);
+        // 游标 1 仍在 line 0 的 CG 下，line 2 的 CG 尚未触发
+        CHECK(play.presentation().cg_asset_id == "cg_0");
+        CHECK(CommitSlotSave(backend, 9, play.session()) == Status::Ok);
+    }
+    {
+        PlayRecord restored_plays;
+        Stage restored(StageLayout{30, 1, 1}, FixedMeasure, nullptr,
+                       RecordPlay, &restored_plays);
+        LoadThenRestore(graph, backend, 9, restored);
+        CHECK(restored.lineCursor() == 1);
+        CHECK(restored.presentation().cg_asset_id == "cg_0");
+    }
+
+    // 推进到 line 2 后重新存档：恢复应取游标处最新的 CG
+    RoundtripSaveBackend backend2;
+    {
+        PlayRecord plays;
+        Stage play(StageLayout{30, 1, 1}, FixedMeasure, nullptr, RecordPlay, &plays);
+        CHECK(play.load(graph));
+        CHECK(play.handle(StageInput::Advance));
+        CHECK(play.handle(StageInput::Advance));
+        CHECK(play.lineCursor() == 2);
+        CHECK(play.presentation().cg_asset_id == "cg_2");
+        CHECK(CommitSlotSave(backend2, 10, play.session()) == Status::Ok);
+    }
+    PlayRecord restored_plays;
+    Stage restored(StageLayout{30, 1, 1}, FixedMeasure, nullptr,
+                   RecordPlay, &restored_plays);
+    LoadThenRestore(graph, backend2, 10, restored);
+    CHECK(restored.lineCursor() == 2);
+    CHECK(restored.presentation().cg_asset_id == "cg_2");
+}
+
+// lineEvents 乱序书写时，恢复仍按「行号升序、同行声明序」判定最后生效的 CG，
+// 与逐行推进的最终画面一致，而不取决于 JSON 里的排列顺序。
+TEST(line_events_restore_cg_ignores_declaration_order) {
+    Graph graph = MakeChoiceChain({
+        "{\"dialogue\":{\"text\":\"one\\ntwo\\nthree\",\"lineEvents\":["
+        "{\"line\":2,\"scene\":{\"cg\":{\"assetId\":\"cg_2\"}}},"
+        "{\"line\":0,\"scene\":{\"cg\":{\"assetId\":\"cg_0\"}}}]}}",
+        "{\"dialogue\":{\"text\":\"end\"}}"});
+    RoundtripSaveBackend backend;
+    {
+        PlayRecord plays;
+        Stage play(StageLayout{30, 1, 1}, FixedMeasure, nullptr, RecordPlay, &plays);
+        CHECK(play.load(graph));
+        // 正常推进：line 0 设置 cg_0 并持续；line 2 尚未进入
+        CHECK(play.presentation().cg_asset_id == "cg_0");
+        CHECK(play.handle(StageInput::Advance));
+        CHECK(play.lineCursor() == 1);
+        CHECK(play.presentation().cg_asset_id == "cg_0");
+        CHECK(CommitSlotSave(backend, 11, play.session()) == Status::Ok);
+    }
+    {
+        PlayRecord restored_plays;
+        Stage restored(StageLayout{30, 1, 1}, FixedMeasure, nullptr,
+                       RecordPlay, &restored_plays);
+        LoadThenRestore(graph, backend, 11, restored);
+        CHECK(restored.lineCursor() == 1);
+        // 尽管 cg_2 先声明，游标 1 处它尚未生效，必须是 cg_0
+        CHECK(restored.presentation().cg_asset_id == "cg_0");
+    }
+    RoundtripSaveBackend backend2;
+    {
+        PlayRecord plays;
+        Stage play(StageLayout{30, 1, 1}, FixedMeasure, nullptr, RecordPlay, &plays);
+        CHECK(play.load(graph));
+        CHECK(play.handle(StageInput::Advance));
+        CHECK(play.handle(StageInput::Advance));
+        CHECK(play.lineCursor() == 2);
+        CHECK(play.presentation().cg_asset_id == "cg_2");
+        CHECK(CommitSlotSave(backend2, 12, play.session()) == Status::Ok);
+    }
+    PlayRecord restored_plays;
+    Stage restored(StageLayout{30, 1, 1}, FixedMeasure, nullptr,
+                   RecordPlay, &restored_plays);
+    LoadThenRestore(graph, backend2, 12, restored);
+    CHECK(restored.lineCursor() == 2);
+    CHECK(restored.presentation().cg_asset_id == "cg_2");
+}
+
 TEST(node_after_ms_survives_page_advance_without_line_events) {
     Graph graph = MakeChoiceChain({
         "{\"audio\":{\"seList\":[{\"assetId\":\"se_node\","

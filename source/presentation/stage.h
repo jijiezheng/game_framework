@@ -224,8 +224,10 @@ public:
         mCues.setCurrentLine(static_cast<long long>(cursor));
         mCues.markTriggeredSilentlyBeforeLine(static_cast<long long>(cursor));
         writeLineCursor(cursor);
-        // 视觉状态必须匹配恢复帧；音频回调在恢复路径始终静默
-        applyLineEvents(static_cast<long long>(cursor), false);
+        // 视觉状态必须匹配恢复帧；音频回调在恢复路径始终静默。
+        // CG 是持续视觉字段，行级 CG 不在核心快照中：必须重放游标及之前所有行的
+        // CG 声明（后声明覆盖先声明），否则在无 CG 声明的游标行读档会丢失更早的 CG。
+        replayPersistentLineVisualsBefore(static_cast<long long>(cursor));
         mFinished = false;
         mError.clear();
         return true;
@@ -420,6 +422,35 @@ private:
             if (event.cg_present) {
                 mPresentation.cg_asset_id = event.cg_asset_id;
             }
+        }
+    }
+
+    // 恢复路径专用：重建 line <= cursor 的行级持续视觉字段（当前仅 CG）。
+    // 正常推进按「行号升序、同行按声明序」逐行调用 applyLineEvents，CG 一旦设置
+    // 会持续保留到后续未声明行；核心快照只覆盖节点级持续字段，行级 CG 不在其中。
+    // 因此恢复时等价于取 line <= cursor 中「最后被应用」的那条 CG 声明：
+    // 行号最大者优先，同行取声明序号最大者（若 assetId 为空则清空 CG，与正常路径一致）。
+    // 结果不依赖 lineEvents 在 JSON 中的书写顺序，且与玩家存档前画面一致。
+    // 音频/语音/BGM 一律不触发（恢复静默契约）。
+    void replayPersistentLineVisualsBefore(long long cursor) {
+        const std::vector<LineEventView> &events = mContent.dialogue.line_events;
+        long long best_line = -1;
+        size_t best_index = 0;
+        bool found = false;
+        for (size_t i = 0; i < events.size(); ++i) {
+            const LineEventView &event = events[i];
+            if (event.line < 0 || event.line > cursor || !event.cg_present) {
+                continue;
+            }
+            if (!found || event.line > best_line ||
+                (event.line == best_line && i > best_index)) {
+                best_line = event.line;
+                best_index = i;
+                found = true;
+            }
+        }
+        if (found) {
+            mPresentation.cg_asset_id = events[best_index].cg_asset_id;
         }
     }
 
