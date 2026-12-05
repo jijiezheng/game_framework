@@ -14,7 +14,9 @@
 #include <vector>
 
 #include "core/machine.h"
+#include "core/validator.h"
 #include "gamepack/game_pack.h"
+#include "gamepack/pack_validation.h"
 #include "manifest/manifest.h"
 #include "platform/file_save_backend.h"
 #include "platform/filesystem_provider.h"
@@ -53,6 +55,12 @@ void runFatal(platform::PlatformBackend &backend, void *renderer, void *font,
 std::string resolveContainerPath(const std::string &container_root,
                                  const std::string &entry) {
     return shell::ResolveContainerPath(container_root, entry);
+}
+
+// 包内资源相对路径：带 scheme 原样返回，否则按包根拼接；无捕获，便于注入校验模块
+std::string resolvePackResourcePath(const std::string &root,
+                                    const std::string &relative) {
+    return shell::ResolveContainerPath(root, relative);
 }
 
 // 运行时探测容器根：优先 SD 卡外部游戏包目录（解耦部署），
@@ -311,15 +319,39 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
 
     bool ready = false;
     std::string err;
-    if (!LoadGraphFromPack(pack, provider, graph, err)) {
+    const bool graph_loaded = LoadGraphFromPack(pack, provider, graph, err);
+    if (!graph_loaded) {
         fatal_message = err.empty() ? "剧本图加载失败" : err;
-    } else if (slot < 0) {
+    }
+    if (graph_loaded) {
+        // 图校验只在进游戏时执行：error 阻断，warning 只写日志计数。
+        const ValidationReport graph_report = ValidateGraph(graph);
+        int graph_warnings = 0;
+        for (size_t i = 0; i < graph_report.issues.size(); ++i) {
+            if (!graph_report.issues[i].error) {
+                ++graph_warnings;
+            }
+        }
+        if (graph_warnings > 0) {
+            const std::string warnings_log =
+                "V1 warnings=" + std::to_string(graph_warnings);
+            backend.log(warnings_log.c_str());
+        }
+        if (graph_report.HasError()) {
+            PackValidationReport converted;
+            converted.Append(graph_report);
+            fatal_message = FormatValidationReport(converted);
+            stopBgm(backend);
+            return false;
+        }
+    }
+    if (graph_loaded && slot < 0) {
         ready = view.load(graph);
         err = view.lastError();
         if (!ready) {
             fatal_message = err.empty() ? "剧本加载失败" : err;
         }
-    } else {
+    } else if (graph_loaded) {
         // 恢复路径：Graph 先 attach，LoadSlotSave → Step → onAfterRestore，不能先 load
         view.stage().attach(graph);
         Session &session = view.stage().session();
@@ -536,6 +568,8 @@ int main(int argc, char **argv) {
     }
 
     std::vector<GamePack> packs;
+    std::vector<std::string> pack_block_reasons;
+    int validation_warnings = 0;
     if (!startup_failed) {
         // 只有索引文件不存在才回退单包；索引存在且解析成功但 packs 为空是配置错误
         if (index_present && index.roots.empty()) {
@@ -555,6 +589,14 @@ int main(int argc, char **argv) {
                     fatal_message = err.empty() ? "游戏包加载失败" : err;
                     break;
                 }
+                const PackValidationReport report =
+                    ValidatePackFiles(pack, provider, resolvePackResourcePath);
+                validation_warnings += report.WarningCount();
+                // block_reason 只放一行摘要：FormatValidationReport 每行以 \n 结尾
+                const std::string summary = FormatValidationReport(report);
+                const std::string::size_type newline = summary.find('\n');
+                pack_block_reasons.push_back(newline == std::string::npos
+                                                 ? summary : summary.substr(0, newline));
                 packs.push_back(pack);
             }
         }
@@ -570,6 +612,10 @@ int main(int argc, char **argv) {
         descriptor.font = packs[i].manifest.font;
         descriptor.boot = packs[i].manifest.boot;
         descriptor.credits = packs[i].manifest.credits;
+        if (!pack_block_reasons[i].empty()) {
+            descriptor.playable = false;
+            descriptor.block_reason = pack_block_reasons[i];
+        }
         descriptors.push_back(descriptor);
         // 包字体按包根解析；索引字体仍由下方 resolveContainerPath 按容器根解析
         pack_fonts.push_back(shell::ResolvePackFont(packs[i].root, descriptor.font));
@@ -590,6 +636,14 @@ int main(int argc, char **argv) {
     } else {
         backend.log("G3 NO_FONT: shell draws solid color; game entry blocked");
     }
+    if (font_handle == nullptr) {
+        // VnView 的测宽 / 绘制都依赖字体：三级回退全失败时没有任何包可进入。
+        // 必须在启动 Shell 之前标完，单包 / 全坏包才会直接进 Fatal。
+        for (size_t i = 0; i < descriptors.size(); ++i) {
+            descriptors[i].playable = false;
+            descriptors[i].block_reason = "[E] PACK_NO_FONT font";
+        }
+    }
 
     const bool storage_ok = storageWritable(save_path + ".write_probe.tmp");
     std::string warning;
@@ -606,6 +660,11 @@ int main(int argc, char **argv) {
 
     std::unique_ptr<SaveBackend> game_backend;
     GlobalState global;
+    if (validation_warnings > 0) {
+        const std::string warnings_log =
+            "V1 warnings=" + std::to_string(validation_warnings);
+        backend.log(warnings_log.c_str());
+    }
     if (!startup_failed && !shell.boot(descriptors, fatal_message)) {
         startup_failed = true;
     }

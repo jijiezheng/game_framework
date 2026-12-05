@@ -251,3 +251,32 @@ TEST(vnview_system_action_missing_handler_submits_normally) {
     CHECK(stage.handle(presentation::StageInput::Advance));
     CHECK(stage.nodeId() == "S_END");
 }
+
+TEST(main_wires_validate_pack_files) {
+    const std::string source = readSource("source/main.cpp");
+    CHECK(contains(source, "ValidatePackFiles("));
+}
+
+TEST(main_wires_validate_graph_at_game_entry) {
+    const std::string source = readSource("source/main.cpp");
+    const std::string::size_type load_graph = source.find("LoadGraphFromPack(");
+    const std::string::size_type validate_graph = source.find("ValidateGraph(graph)");
+    const std::string::size_type view_load = source.find("view.load(");
+    CHECK(validate_graph != std::string::npos);
+    CHECK(load_graph != std::string::npos);
+    CHECK(view_load != std::string::npos);
+    CHECK(validate_graph > load_graph);
+    CHECK(validate_graph < view_load);
+}
+
+TEST(main_marks_all_packs_unplayable_on_no_font) {
+    const std::string source = readSource("source/main.cpp");
+    const std::string::size_type boot = source.find("shell.boot(");
+    const std::string::size_type no_font = source.find("PACK_NO_FONT");
+    const std::string::size_type blocked = source.find("playable = false");
+    CHECK(boot != std::string::npos);
+    CHECK(no_font != std::string::npos);
+    CHECK(blocked != std::string::npos);
+    CHECK(no_font < boot);
+    CHECK(blocked < boot);
+}
