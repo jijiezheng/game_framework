@@ -7,7 +7,7 @@
 > 实现细节见 `docs/superpowers/specs/2026-12-03-galgame-framework-design.md`，
 > 框架使用方式见 `docs/galgame-authoring-guide.md`。
 >
-> 最后核对：2026-12-04，依据 `source/core/` 的实际实现。
+> 最后核对：2026-12-05；§5.3 的运行时校验依据 `source/gamepack/pack_validation.*` 与运行时接线的实际实现，其余依据 `source/core/`。
 
 ---
 
@@ -197,6 +197,24 @@ INVALID_EFFECT_OP
 - **Warning 级**：允许加载，但可能影响体验。
 
 校验器**不得**校验 `content` 内部结构（§3.2），也不得因具体游戏的字段差异而改动。
+
+#### 运行时校验（包可玩性与图结构）
+
+除上述静态图校验外，框架在运行时还提供两级校验，分级固定：
+
+| 级别 | 码 | 触发条件 | 处理 |
+| --- | --- | --- | --- |
+| Error（阻断） | `PACK_ENTRY_UNREADABLE` | `manifest.entry` 按包根解析后不可读 | 阻断进入游戏 |
+| Error（阻断） | `PACK_NO_FONT` | 三级字体回退全空，或选中的字体 `loadFont` 失败（由框架在字体选择后统一判定，非单包属性） | 阻断进入游戏 |
+| Warning（只日志） | `PACK_FONT_UNREADABLE` | `manifest.font` 非空但解析后不可读；索引字体或其他包字体可能兜底 | 仅写日志计数，不阻断 |
+| Warning（只日志） | `PACK_ASSET_UNREADABLE` | `manifest.assets` 中某个路径不可读 | 仅写日志计数，不阻断 |
+
+- **图校验在进游戏时执行**：`ValidateGraph` 原样复用上述 19 种码——error 进 Fatal，warning 只日志计数；包选择菜单不预告图结构错误。
+- **warning 只日志计数**：所有 warning 汇总为一条 `V1 warnings=N` 写入日志（`sdmc:/game_dev.log`），不写 ShellView、不刷屏、不阻断进入。
+- **资源路径按注入的 resolver 解析**：校验模块接收一个路径解析回调，支持带 scheme 的绝对 URI（`sdmc:` / `romfs:`）原样探测，相对路径按包根拼接；框架不自行拼路径，也不在校验模块读大文件内容。
+- **玩家可见形态**：坏包（含 Error）在包选择列表带 `[!]` 前缀且不能进入；单包或全坏时启动即进 Fatal 屏，屏上按 `[E] CODE subject` 逐行列出阻断原因（最多 5 条 + 省略提示）。
+- 以上均为语义追加，`format_version` 仍为 `1`；缺失或类型不符的字段按“未声明”处理，旧包不因此无法启动。
+- 运行时校验仍**不解析 `content`**：不检查 `assetId` 在剧本中是否写对，也不检查 dialogue / menuMap / voice / SE 等字段（见 §3）。
 
 ---
 

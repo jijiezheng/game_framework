@@ -64,6 +64,15 @@ shell::PackDescriptor MakeBootPack(const std::string &root,
     return pack;
 }
 
+shell::PackDescriptor MakeUnplayablePack(const std::string &root,
+                                         const std::string &title,
+                                         const std::string &reason) {
+    shell::PackDescriptor pack = MakePack(root, title);
+    pack.playable = false;
+    pack.block_reason = reason;
+    return pack;
+}
+
 bool BootOnePack(shell::Shell &shell, std::string &error) {
     std::vector<shell::PackDescriptor> packs;
     packs.push_back(MakePack("packs/alpha", "Alpha"));
@@ -729,5 +738,116 @@ TEST(shell_load_game_action_returns_slot) {
     CHECK(action.kind == shell::ShellActionKind::LoadGame);
     CHECK(action.pack_root == "packs/alpha");
     CHECK(action.slot == 0);
+    CHECK(ui.view().mode == shell::ShellMode::Game);
+}
+
+TEST(shell_boot_single_unplayable_enters_fatal) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error = "sentinel";
+    const std::string reason = "[E] PACK_ENTRY_UNREADABLE script/x.json";
+    std::vector<shell::PackDescriptor> packs;
+    packs.push_back(MakeUnplayablePack("packs/broken", "Broken", reason));
+
+    CHECK(!ui.boot(packs, error));
+    CHECK(ui.view().mode == shell::ShellMode::Fatal);
+    CHECK(ui.view().error == reason);
+    CHECK(error == reason);
+}
+
+TEST(shell_boot_all_unplayable_enters_fatal) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error = "sentinel";
+    const std::string first_reason = "[E] PACK_ENTRY_UNREADABLE script/a.json";
+    std::vector<shell::PackDescriptor> packs;
+    packs.push_back(MakeUnplayablePack("packs/a", "A", first_reason));
+    packs.push_back(MakeUnplayablePack("packs/b", "B", "[E] PACK_MANIFEST_UNREADABLE manifest.json"));
+
+    CHECK(!ui.boot(packs, error));
+    CHECK(ui.view().mode == shell::ShellMode::Fatal);
+    CHECK(ui.view().error == first_reason);
+    CHECK(error == first_reason);
+}
+
+TEST(shell_packselect_marks_unplayable) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    std::vector<shell::PackDescriptor> packs;
+    packs.push_back(MakeUnplayablePack("packs/broken", "Broken",
+                                       "[E] PACK_ENTRY_UNREADABLE script/x.json"));
+    packs.push_back(MakePack("packs/alpha", "Alpha"));
+
+    CHECK(ui.boot(packs, error));
+    CHECK(error.empty());
+    CHECK(ui.view().mode == shell::ShellMode::PackSelect);
+    CHECK(ui.view().items.size() == 2);
+    CHECK(ui.view().items[0].find("[!] ") == 0);
+    CHECK(ui.view().items[0].find("Broken") != std::string::npos);
+    CHECK(ui.view().items[1].find("[!] ") == std::string::npos);
+    CHECK(ui.view().items[1] == "Alpha");
+}
+
+TEST(shell_confirm_on_unplayable_pack_is_blocked) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    const std::string reason = "[E] PACK_ENTRY_UNREADABLE script/x.json";
+    std::vector<shell::PackDescriptor> packs;
+    packs.push_back(MakeUnplayablePack("packs/broken", "Broken", reason));
+    packs.push_back(MakePack("packs/alpha", "Alpha"));
+
+    CHECK(ui.boot(packs, error));
+    CHECK(ui.view().cursor == 0);
+    const shell::ShellAction action = ui.handle(shell::ShellInput::Confirm);
+    CHECK(action.kind == shell::ShellActionKind::None);
+    CHECK(ui.view().mode == shell::ShellMode::PackSelect);
+    CHECK(ui.view().error == reason);
+}
+
+TEST(shell_confirm_on_unplayable_pack_without_reason_shows_fallback) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    std::vector<shell::PackDescriptor> packs;
+    packs.push_back(MakeUnplayablePack("packs/broken", "Broken", ""));
+    packs.push_back(MakePack("packs/alpha", "Alpha"));
+
+    CHECK(ui.boot(packs, error));
+    const shell::ShellAction action = ui.handle(shell::ShellInput::Confirm);
+    CHECK(action.kind == shell::ShellActionKind::None);
+    CHECK(ui.view().mode == shell::ShellMode::PackSelect);
+    CHECK(ui.view().error == "no playable packs found");
+}
+
+TEST(shell_confirm_on_playable_pack_still_works) {
+    MemorySaveBackend backend;
+    shell::Shell ui(backend);
+    std::string error;
+    std::vector<shell::PackDescriptor> packs;
+    packs.push_back(MakeUnplayablePack("packs/broken", "Broken",
+                                       "[E] PACK_ENTRY_UNREADABLE script/x.json"));
+    packs.push_back(MakePack("packs/alpha", "Alpha"));
+
+    CHECK(ui.boot(packs, error));
+    ui.handle(shell::ShellInput::Down);
+    CHECK(ui.view().cursor == 1);
+    const shell::ShellAction action = ui.handle(shell::ShellInput::Confirm);
+    CHECK(action.kind == shell::ShellActionKind::None);
+    CHECK(ui.view().mode == shell::ShellMode::Title);
+    CHECK(ui.view().pack_title == "Alpha");
+    CHECK(ui.consumePendingStart().kind == shell::ShellActionKind::None);
+
+    // boot=="game" 的可玩包仍直接产出 StartGame，不因同列表存在坏包而回归
+    std::vector<shell::PackDescriptor> game_packs;
+    game_packs.push_back(MakeUnplayablePack("packs/broken", "Broken",
+                                            "[E] PACK_ENTRY_UNREADABLE script/x.json"));
+    game_packs.push_back(MakeBootPack("packs/beta", "Beta", "game"));
+    CHECK(ui.boot(game_packs, error));
+    ui.handle(shell::ShellInput::Down);
+    const shell::ShellAction start = ui.handle(shell::ShellInput::Confirm);
+    CHECK(start.kind == shell::ShellActionKind::StartGame);
+    CHECK(start.pack_root == "packs/beta");
     CHECK(ui.view().mode == shell::ShellMode::Game);
 }

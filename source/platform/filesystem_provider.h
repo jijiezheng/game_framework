@@ -6,4 +6,5 @@
 class FilesystemResourceProvider : public IResourceProvider {
 public:
     bool read(const std::string &path, std::string &out) const override;
+    bool exists(const std::string &path) const override;
 };
