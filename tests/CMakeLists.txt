@@ -39,6 +39,7 @@ add_executable(core_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/platform/filesystem_provider.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/platform/file_save_backend.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../source/gamepack/game_pack.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../source/gamepack/pack_validation.cpp
 )
 
 target_include_directories(core_tests PRIVATE
