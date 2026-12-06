@@ -78,7 +78,7 @@ public:
             return alpha();
         }
         if (duration_ms_ == 1) {
-            // 前半为空：纯淡入，分母 duration-half=1。
+            // 前半为空：纯淡入，elapsed 只能是 0，clamp 后为 255。
             return clampAlpha(static_cast<long long>(elapsed_ms_) * 255);
         }
         const long long half = duration_ms_ / 2;

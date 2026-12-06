@@ -194,14 +194,16 @@ TEST(fade_through_large_duration) {
     presentation::BackgroundFade f;
     f.begin(presentation::FadeKind::FadeThrough, INT_MAX);
     // 大 elapsed：elapsed*255 超过 32 位，靠 long long 中间量防溢出。
-    f.advance(INT_MAX / 4);
+    // 精确值断言：若乘积先窄化为 int，截断后结果不同，区间断言无法识别。
+    f.advance(INT_MAX / 4);            // elapsed = 536870911, half = 1073741823
     CHECK(f.isThroughOutPhase());
-    const int a = f.throughAlpha();
-    CHECK(a >= 0 && a <= 255);
-    // 再推进 INT_MAX/2：累计值不溢出，alpha 仍钳在范围内。
-    f.advance(INT_MAX / 2);
-    const int b = f.throughAlpha();
-    CHECK(b >= 0 && b <= 255);
+    const int a = f.throughAlpha();     // 255 - 536870911*255/1073741823 = 128
+    CHECK(a == 128);
+    // 再推进 INT_MAX/2：累计值不溢出，进入淡入段。
+    f.advance(INT_MAX / 2);            // elapsed = 1610612734
+    CHECK(!f.isThroughOutPhase());
+    const int b = f.throughAlpha();     // (1610612734-1073741823)*255/1073741824 = 127
+    CHECK(b == 127);
 }
 
 TEST(fade_through_reset_instant) {
