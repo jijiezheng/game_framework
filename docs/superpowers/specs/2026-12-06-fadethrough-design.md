@@ -23,8 +23,8 @@
 **目标**
 1. 新增 `transition.type = "fadethrough"`：一次节点切换内，前半段旧图淡出到
    `color` 指定纯色，后半段从该纯色淡入新图，两段连续、无瞬切帧。
-2. 纯色默认白色（`#FFFFFF`）；非法/空值回退框架固定底色（`RGB(14,16,26)`），
-   与 F1 底色规则一致。
+2. 纯色由 `color` 指定（如 `#FFFFFF`）；**缺省 / 非法 / 非字符串一律回退框架固定底色
+   `RGB(14,16,26)`**，与 F1 底色规则一致（无"默认白色"语义）。
 3. 保持所有既有约束：core 零污染、平台无关纯逻辑下沉、恢复静默、既有包行为不变。
 
 **非目标**
@@ -48,7 +48,7 @@ CG / 立绘 / 正文 / 选项 / HUD）；在启动链 LOGO→TITLE01 场景下�
   上层元素（正文 / HUD）不受过渡影响，仍绘制——这是背景 transition 的既有边界，
   不是缺陷。
 - `duration <= 0`：瞬切（与既有类型一致）。
-- `duration == 1`：前半为空，全程走淡入（分母 duration-half=1，无除零）。
+- `duration == 1`：前半为空，全程走淡入（该分支无除法，不存在除零）。
 - 奇数 duration：前半取 `duration/2` 向下取整，后半取 `duration - duration/2`，
   两段分母均 ≥1，总时长精确等于 duration，无丢帧/除零。
 - `color` 复用 `TransitionSpec.color`（`content.h:23`），不新增字段。
@@ -65,7 +65,7 @@ CG / 立绘 / 正文 / 选项 / HUD）；在启动链 LOGO→TITLE01 场景下�
   - `int throughAlpha() const`：返回当前段的绘制 alpha，全程用 `long long` 中间量
     防溢出，并复用抽出的 `clampAlpha(long long)`：
     - 非 FadeThrough 或 duration<=0：返回 `alpha()`（255 或既有语义）。
-    - `duration==1`：`clampAlpha(elapsed*255)`（纯淡入，分母非 0）。
+    - `duration==1`：`clampAlpha(elapsed*255)`（纯淡入，该分支无除法）。
     - 淡出段（`elapsed<half`）：`clampAlpha(255 - elapsed*255/half)`（255→>0）。
     - 淡入段：`clampAlpha((elapsed-half)*255/(duration-half))`（0→255）。
     - 先判 phase 再除，`half>=1`、`duration-half>=1`，无除零。

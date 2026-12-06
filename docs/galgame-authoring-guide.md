@@ -356,7 +356,7 @@ id 只要全局唯一即可，但**保持可读性**对排查兜底链、死端�
 
 **assetId 必须注册**：立绘与 CG 的 `assetId` 都要写进 `manifest.assets`，框架**不按目录猜路径**。立绘取角色声明的 `appearanceId`（为空则取 `actorId`），CG 取快照字段 `cg_asset_id`。未注册、解析失败或纹理加载失败时静默跳过绘制并写日志，正文照常显示。
 
-**背景 transition（M7a 已交付，`fadethrough` 为本轮新增）**：写在 `content.scene.background.transition`，形如 `{ "type": "crossfade", "durationMs": 400 }`；也可写 `{ "type": "fadethrough", "durationMs": 800, "color": "#FFFFFF" }`（见 §13.9.6）。
+**背景 transition（M7a 已交付，`fadethrough` 为本轮新增）**：写在 `content.scene.background.transition`，形如 `{ "type": "crossfade", "durationMs": 400 }`；也可写 `{ "type": "fadethrough", "durationMs": 500, "color": "#FFFFFF" }`（见 §13.9.6，该 500ms 示例匹配启动链 `autoDelayMs`，非 timed 节点可加大）。
 
 - `transition.type`：`crossfade` 为新背景与旧背景交叉淡化；`fade` / `fadein` 为从底色淡入新背景；`fadethrough` 为旧图先淡出到 `color` 纯色、再从该纯色淡入新图，两段各占一半（`half = durationMs/2`，见 §13.9.6）；其它取值（含缺省）一律瞬切。
 - `transition.durationMs` 是**绝对毫秒**，`<=0` 等同瞬切；过渡只影响背景绘制，不阻塞正文与输入。
