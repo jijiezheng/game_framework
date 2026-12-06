@@ -135,6 +135,10 @@ TEST(parse_auto_delay_rejects_non_finite_values) {
         std::numeric_limits<double>::quiet_NaN();
     CHECK(presentation::detail::parseDialogue(nan_doc).auto_delay_ms == -1);
 
+    nlohmann::json huge_doc;
+    huge_doc["dialogue"]["pacing"]["autoDelayMs"] = 1e300;
+    CHECK(presentation::detail::parseDialogue(huge_doc).auto_delay_ms == -1);
+
     nlohmann::json finite_doc;
     finite_doc["dialogue"]["pacing"]["autoDelayMs"] = 250.9;
     CHECK(presentation::detail::parseDialogue(finite_doc).auto_delay_ms == 250);

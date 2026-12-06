@@ -466,7 +466,11 @@ inline DialogueView parseDialogue(const json &root) {
             const json *delay = member(*pacing, "autoDelayMs");
             if (delay != nullptr && delay->is_number()) {
                 const double v = delay->get<double>();
-                if (std::isfinite(v)) {
+                // 先判有限，再判是否落在 long long 可表示范围：
+                // 直接转换 1e300 等有限超范围值是未定义行为。
+                if (std::isfinite(v) &&
+                    v >= static_cast<double>(std::numeric_limits<long long>::min()) &&
+                    v < static_cast<double>(std::numeric_limits<long long>::max())) {
                     out.auto_delay_ms = static_cast<long long>(v);
                 }
             }
