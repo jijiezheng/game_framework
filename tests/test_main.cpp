@@ -47,6 +47,8 @@
 #include "test_vnview_contract.cpp"
 // 包校验模块单测同样并入本翻译单元，不新增 CMake 测试源文件
 #include "test_pack_validation.cpp"
+// Fatal 屏无字体诊断显示单测同样并入本翻译单元
+#include "test_fatal_display.cpp"
 #include <algorithm>
 #include <string>
 

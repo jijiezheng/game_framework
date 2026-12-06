@@ -2,6 +2,7 @@
 #include "shellview.h"
 
 #include "assets.h"
+#include "shell/fatal_display.h"
 #include "textutil.h"
 
 #include <cstddef>
@@ -38,6 +39,10 @@ void drawFooter(SDL_Renderer *ren, TTF_Font *font, const std::string &text,
     }
 }
 
+// 定义放在 renderFatalScreen 之后；无 TTF 时用点阵字形画 ASCII 诊断
+void drawAsciiText(SDL_Renderer *ren, const std::string &text, int x, int y,
+                   int scale, SDL_Color color);
+
 } // namespace
 
 ShellViewRenderer::ShellViewRenderer(void *ren, void *font,
@@ -64,8 +69,20 @@ void renderFatalScreen(void *ren, void *font, const std::string &message) {
 
     SDL_SetRenderDrawColor(renderer, 20, 10, 10, 255);
     SDL_RenderClear(renderer);
-    // 无字体时只画纯色；wrapText / drawText 都需要有效 TTF_Font
+
+    // 无 TTF 时不能再只画纯色：用内置 5x7 点阵把诊断信息画出来。
+    // 这只用于 Fatal 屏；游戏文本仍要求有效 TTF，包选择逻辑不变。
     if (ttf_font == nullptr) {
+        const std::vector<std::string> lines = shell::WrapFatalDisplayText(
+            shell::ToFatalDisplayText(message), 48);
+        int y = 140;
+        for (size_t i = 0; i < lines.size() && i < 12; ++i) {
+            drawAsciiText(renderer, lines[i], 70, y, 4,
+                          SDL_Color{255, 160, 160, 255});
+            y += 40;
+        }
+        drawAsciiText(renderer, "PRESS PLUS TO EXIT", 70, y + 20, 3,
+                      SDL_Color{180, 180, 200, 255});
         return;
     }
 
@@ -79,6 +96,37 @@ void renderFatalScreen(void *ren, void *font, const std::string &message) {
     drawText(renderer, ttf_font, "按 + 退出", 70, y + 44,
              SDL_Color{180, 180, 200, 255});
 }
+
+namespace {
+
+// 逐点画 5x7 字形；字符步进 6*scale，像素块边长 scale。
+void drawAsciiText(SDL_Renderer *ren, const std::string &text, int x, int y,
+                   int scale, SDL_Color color) {
+    if (ren == nullptr || scale < 1) {
+        return;
+    }
+    SDL_SetRenderDrawColor(ren, color.r, color.g, color.b, color.a);
+    for (size_t i = 0; i < text.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(text[i]);
+        const unsigned char *glyph = shell::FatalGlyph(ch);
+        if (glyph == nullptr) {
+            continue;
+        }
+        const int char_x = x + static_cast<int>(i) * 6 * scale;
+        for (int row = 0; row < 7; ++row) {
+            for (int col = 0; col < 5; ++col) {
+                if ((glyph[row] & (1u << (4 - col))) == 0) {
+                    continue;
+                }
+                SDL_Rect pixel = {char_x + col * scale, y + row * scale,
+                                  scale, scale};
+                SDL_RenderFillRect(ren, &pixel);
+            }
+        }
+    }
+}
+
+} // namespace
 
 void ShellViewRenderer::render(const shell::ShellView &view) {
     SDL_SetRenderDrawColor(mRen, 18, 22, 34, 255);

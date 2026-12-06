@@ -7,8 +7,10 @@
 bool LoadGamePack(const std::string &root, const IResourceProvider &provider,
                   GamePack &out, std::string &error) {
     std::string raw;
-    if (!provider.read(JoinPath(root, "manifest.json"), raw)) {
-        error = "cannot read manifest.json";
+    const std::string manifest_path = JoinPath(root, "manifest.json");
+    if (!provider.read(manifest_path, raw)) {
+        // 带出解析后的完整路径：Fatal 屏与日志都要能定位是哪个包根缺文件
+        error = "cannot read manifest.json: " + manifest_path;
         return false;
     }
     Manifest manifest;

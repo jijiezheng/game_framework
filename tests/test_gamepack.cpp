@@ -43,6 +43,16 @@ TEST(gamepack_missing_script_reports_error) {
     CHECK(!error.empty());
 }
 
+TEST(gamepack_missing_manifest_error_includes_resolved_path) {
+    FilesystemResourceProvider provider;
+    GamePack pack;
+    std::string error;
+    const std::string root = "tests/no_such_pack_for_manifest_error";
+    CHECK(!LoadGamePack(root, provider, pack, error));
+    CHECK(error.find("cannot read manifest.json") != std::string::npos);
+    CHECK(error.find(root + "/manifest.json") != std::string::npos);
+}
+
 TEST(gamepack_advances_to_ending) {
     FilesystemResourceProvider provider;
     GamePack pack;

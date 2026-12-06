@@ -24,5 +24,6 @@ private:
 };
 
 // Fatal 屏也归平台适配层：main 只传后端返回的不透明句柄与文案。
-// font 为 nullptr 时只清成纯色；只绘制，present 由调用方经后端完成。
+// font 为 nullptr 时用内置 5x7 点阵画 ASCII 诊断，不再只清成纯色；
+// 只绘制，present 由调用方经后端完成。
 void renderFatalScreen(void *ren, void *font, const std::string &message);

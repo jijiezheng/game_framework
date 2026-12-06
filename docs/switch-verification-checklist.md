@@ -143,7 +143,8 @@
 - [ ] **9.3** 多包一好一坏（坏包缺 entry）→ 坏包在包选择列表带 `[!]` 前缀，选中后底栏显示阻断原因且**无法进入**；好包能正常进入。
 - [ ] **9.4** 剧本含 error（如把某条边的 `target_id` 改成不存在的节点）→ 包选择菜单不预告，点进游戏时才进 Fatal 屏，屏上列出 `INVALID_EDGE_TARGET` 等码。
 - [ ] **9.5** 只有 warning 的旧包（如图有多条 warning、资源齐全）→ 正常进入游戏，屏幕无告警刷屏；日志有 `V1 warnings=N`。
-- [ ] **9.6** 字体全空（索引 `font` 清空 + 各包 `manifest.font` 清空）→ **启动即 Fatal**（不是进游戏才 Fatal），日志有 `PACK_NO_FONT`；屏幕因无字体**仍为纯色**（框架不内置位图字体，见附 C / 设计 §8）。
+- [ ] **9.6** 字体全空（索引 `font` 清空 + 各包 `manifest.font` 清空）→ **启动即 Fatal**（不是进游戏才 Fatal），日志有 `PACK_NO_FONT`；屏幕不再纯色，应以内置 5x7 ASCII 点阵显示 `STARTUP FAILED` / `E07 FONT UNAVAILABLE` 与失败路径，底部有 `PRESS PLUS TO EXIT`。壳层菜单仍只画纯色，游戏入口仍被阻断。
+- [ ] **9.7** 临时删掉索引声明包的 `manifest.json` → 启动即 Fatal，屏幕显示 `CANNOT READ MANIFEST.JSON: <sdmc:/.../manifest.json>`，不再黑屏；日志同文案。验完恢复。
 
 > 限制提醒：`assetId` 写错（如写成 `bg_title` 而框架消费 `title_bg`）不会被校验，因为核心不解析 `content`；资源缺失只是 warning，画面元素可能不出现，需查日志确认。
 

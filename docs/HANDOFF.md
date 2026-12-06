@@ -86,6 +86,7 @@ PlatformBackend 接口            void* 不透明句柄，platform_backend.h 只
 - 仓库内 `examples/sample_gamepack/` 是极简契约验证包，非游戏内容
 - 真实素材来自 `H:/code/rea/smjre/{gra_png,bgm_wav,se_ogg,cv_ogg}`；BGM 用 `bgm_wav/M01.wav` 直接拷贝不转码；SE 用 `se_ogg/024`、`SE02`（010/012 有刺耳高频/过长问题）
 - 字体 `sample_zh.ttf` 覆盖全部 shell 中文菜单文案；三级字体全空时 Fatal，不进入游戏循环
+- 无 TTF 时 Fatal 屏改用内置 5x7 ASCII 点阵显示归一化诊断码与失败路径（`E01`–`E08` / `CANNOT READ MANIFEST.JSON: <路径>`），不再纯色黑屏；此回退只服务 Fatal，不改变游戏与菜单的字体要求
 
 ### 2.4 音频 ✅ 真机确认
 
