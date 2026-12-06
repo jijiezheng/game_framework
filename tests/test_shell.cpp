@@ -227,6 +227,28 @@ TEST(shell_font_fallback_order) {
     CHECK(shell::ChooseShellFont(index, pack_fonts, "Fallback") == "Fallback");
 }
 
+TEST(choose_shell_font_source_tracks_font_provider) {
+    shell::PackIndex index;
+    std::vector<std::string> pack_fonts;
+    pack_fonts.push_back("");
+    pack_fonts.push_back("PackFont");
+    pack_fonts.push_back("OtherFont");
+
+    // 索引字体优先，但索引没有 font_size，字号回默认 30。
+    index.font = "IndexFont";
+    CHECK(shell::ChooseShellFontSource(index, pack_fonts) == -1);
+
+    // 包字体场景：字号取提供字体的那个包。
+    index.font.clear();
+    CHECK(shell::ChooseShellFontSource(index, pack_fonts) == 1);
+
+    pack_fonts[1].clear();
+    CHECK(shell::ChooseShellFontSource(index, pack_fonts) == 2);
+
+    pack_fonts[2].clear();
+    CHECK(shell::ChooseShellFontSource(index, pack_fonts) == -1);
+}
+
 TEST(pack_index_pack_font_resolves_relative_to_pack_root) {
     CHECK(shell::ResolvePackFont("romfs:/packs/alpha", "font/alpha.otf") ==
           "romfs:/packs/alpha/font/alpha.otf");

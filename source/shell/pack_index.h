@@ -73,6 +73,21 @@ inline bool LoadPackIndex(const std::string &raw, PackIndex &out, std::string &e
     return true;
 }
 
+// 字体来源包下标：-1 表示来自索引或没有可用包字体。
+// 字号随“提供字体”的 manifest 走；索引字体没有字号配置，回默认 30。
+inline int ChooseShellFontSource(const PackIndex &index,
+                                 const std::vector<std::string> &pack_fonts) {
+    if (!index.font.empty()) {
+        return -1;
+    }
+    for (size_t i = 0; i < pack_fonts.size(); ++i) {
+        if (!pack_fonts[i].empty()) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
 // 字体优先级：索引字体 > 首个非空包字体 > 回退字体
 inline std::string ChooseShellFont(const PackIndex &index,
                                    const std::vector<std::string> &pack_fonts,
@@ -80,10 +95,9 @@ inline std::string ChooseShellFont(const PackIndex &index,
     if (!index.font.empty()) {
         return index.font;
     }
-    for (size_t i = 0; i < pack_fonts.size(); ++i) {
-        if (!pack_fonts[i].empty()) {
-            return pack_fonts[i];
-        }
+    const int source = ChooseShellFontSource(index, pack_fonts);
+    if (source >= 0) {
+        return pack_fonts[static_cast<size_t>(source)];
     }
     return fallback_font;
 }

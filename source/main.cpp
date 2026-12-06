@@ -29,7 +29,7 @@
 
 namespace {
 
-constexpr int kFontSize = 30;
+constexpr int kDefaultFontSize = 30;
 
 // 容器根可在 SD 卡（解耦部署）或 RomFS（内置样例包）；运行时按存在性探测。
 const char *const kSdContainerRoot = "sdmc:/game_dev/";
@@ -596,10 +596,15 @@ int main(int argc, char **argv) {
                                                                       packs[0].manifest.font);
     const std::string chosen_font = shell::ChooseShellFont(index, pack_fonts,
                                                            single_root_font);
+    const int font_source = shell::ChooseShellFontSource(index, pack_fonts);
+    const int font_size =
+        (font_source >= 0 && static_cast<size_t>(font_source) < packs.size())
+            ? packs[static_cast<size_t>(font_source)].manifest.font_size
+            : kDefaultFontSize;
     void *font_handle = nullptr;
     if (!chosen_font.empty()) {
         const std::string font_path = resolveContainerPath(container_root, chosen_font);
-        font_handle = backend.loadFont(font_path, kFontSize);
+        font_handle = backend.loadFont(font_path, font_size);
         if (font_handle == nullptr) {
             backend.log("G3 FONT_FAIL: shell textless; game entry blocked");
         }

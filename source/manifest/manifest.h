@@ -60,6 +60,7 @@ struct Manifest {
     std::string title;
     std::string entry;
     std::string font;
+    int font_size = 30; // TTF 打开字号（像素）；缺省 30，旧包逐像素不变
     std::string bg_dir;
     std::string audio_dir;
     std::string framework_min;

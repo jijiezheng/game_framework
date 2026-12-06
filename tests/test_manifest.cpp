@@ -22,6 +22,32 @@ TEST(manifest_parses_required_fields) {
     CHECK(manifest.entry == "script/story.graph.json");
 }
 
+TEST(manifest_font_size_defaults_to_30) {
+    Manifest manifest;
+    std::string error;
+    CHECK(LoadManifest(kRequiredFields, manifest, error) == ManifestStatus::Ok);
+    CHECK(manifest.font_size == 30);
+}
+
+TEST(manifest_font_size_parsed_and_clamped) {
+    Manifest manifest;
+    std::string error;
+    const std::string prefix =
+        R"json({"format_version":1,"title":"fixture","entry":"script/story.graph.json","font_size":)json";
+
+    CHECK(LoadManifest(prefix + R"json(34})json", manifest, error) == ManifestStatus::Ok);
+    CHECK(manifest.font_size == 34);
+
+    CHECK(LoadManifest(prefix + R"json(5})json", manifest, error) == ManifestStatus::Ok);
+    CHECK(manifest.font_size == 12);
+
+    CHECK(LoadManifest(prefix + R"json(100})json", manifest, error) == ManifestStatus::Ok);
+    CHECK(manifest.font_size == 72);
+
+    CHECK(LoadManifest(prefix + R"json("big"})json", manifest, error) == ManifestStatus::Ok);
+    CHECK(manifest.font_size == 30);
+}
+
 TEST(manifest_unsupported_version_returns_error) {
     const char *raw = R"json({
   "format_version": 2,

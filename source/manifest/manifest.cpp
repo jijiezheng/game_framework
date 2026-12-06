@@ -212,6 +212,8 @@ ManifestStatus LoadManifest(const std::string &raw, Manifest &out, std::string &
     parsed.title = title->get<std::string>();
     parsed.entry = entry->get<std::string>();
     ReadOptionalString(doc, "font", parsed.font);
+    parsed.font_size =
+        ClampInteger(FindMember(doc, "font_size"), 12, 72, parsed.font_size);
     ReadOptionalString(doc, "bg_dir", parsed.bg_dir);
     ReadOptionalString(doc, "audio_dir", parsed.audio_dir);
     ReadOptionalString(doc, "framework_min", parsed.framework_min);

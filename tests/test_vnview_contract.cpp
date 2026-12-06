@@ -538,3 +538,12 @@ TEST(main_wires_nameplate_layout) {
     CHECK(tail_pos != std::string::npos);
     CHECK(tail_pos + tail.size() == args.size());
 }
+
+TEST(main_loads_font_with_manifest_font_size) {
+    // 字号必须来自提供字体的 manifest；索引字体仍回默认 30。
+    const std::string source = readSource("source/main.cpp");
+    CHECK(contains(source, "constexpr int kDefaultFontSize = 30;"));
+    CHECK(contains(source, "shell::ChooseShellFontSource(index, pack_fonts)"));
+    CHECK(contains(source, ".manifest.font_size"));
+    CHECK(contains(source, "backend.loadFont(font_path, font_size)"));
+}
