@@ -116,7 +116,21 @@ line, jp, zh, off, source_offs
   - `choiceActions` 为字符串数组，与 core `choices` 按 index 对齐；白名单仅 `"load"` / `"quit"`，未知值按普通选项处理。
   - `interaction.cursorSe`（`{ "assetId": string, "volume": number }`）为焦点移动音：方向键切换选项且焦点实际变化时播放一次，恢复路径静默；属表现层版本约定，核心不解析、不提升 `format_version`。
 
-### 3.4 禁止事项
+### 3.4 启动链演出字段的解析契约（表现层版本约定，非核心契约）
+
+以下字段均为 `content` 内的**表现层**约定。核心不解析、不校验，`content` 继续原样不透明透传；缺字段或类型不符按"未声明 / 缺省"处理，不 Fatal，也**不提升 `format_version`（仍为 `1`）**，存档字段不变。宿主测试只覆盖解析与状态决策，像素与听感由 Switch 真机验收。
+
+| 字段 | 解析与缺省 / 容错 | 运行时语义 |
+| --- | --- | --- |
+| 节点 `kind: "timed"` + `dialogue.pacing.autoDelayMs` | `kind` 在核心加载白名单内（`presentation` / `timed` / `router` / `action` / `terminal`）；`autoDelayMs` 取 `dialogue.pacing` 下的数字毫秒，缺省 / 非数字 / ≤0 → 表现层按 `-1` 处理（手动推进） | 无 selectable 时挂起 `NeedAdvance` 并按原始 ms 自动逐页提交 `Advance`；有 selectable 时核心返回 `NeedChoice`，自动推进不触发（降级手动选择）；读档 / 回溯恢复后抑制自动推进，玩家读完当前页并推进到下一节点才解除 |
+| `scene.background.transition.color` | 可选字符串，解析成功格式 `#RRGGBB` / `rgb(r,g,b)`（分量钳到 `0..255`）；空 / 非法 / 非字符串 → 回退固定底色 `RGB(14,16,26)` | `FadeIn` 与静态背景清屏用该色；`CrossFade` 不消费该字段，仍用固定底色 |
+| `scene.screenEffects[]` | 数组元素须为对象，逐项解析 `type` / `color` / `durationMs` / `timing`；未知 `type` 静默忽略并节流日志，非法 / 空 `color` 回退白 `#FFFFFF`，`durationMs` ≤0 / 非数字按一帧全亮处理 | 只认严格匹配 `"flash"`：节点进入时入队、全屏色块盖画面但不盖 HUD，alpha 随原始 ms 线性升到 255；多条串行不叠加；`timing` 不消费，只提供 `immediate` 语义，不承诺 `after_ms` / `at_char`；恢复路径不重播 |
+| `menuMap.fadeMs` | 可选整数，合法区间 `0..1000000`；负数 / 非整数 / 溢出 → `0`（立即显示） | 贴图模式下底图与 `focusAssetId` 焦点图共用同一 alpha 淡入；choice label 不随之淡入；list 回退路径不受影响；恢复路径不淡入 |
+| `scene.stopSeOnEnter` | 可选布尔，缺省 / 非布尔 → `false` | 正常节点进入时调用一次 `AudioSink::stopAllSe()` 停所有 SE（语音保留通道不受影响），随后的本节点 SE / BGM 照常触发；读档 / 回溯恢复路径不调用 |
+
+核心侧对应的不变量：`NeedAdvance` / `NeedChoice` / `Ended` / `Error` 四种 `StepResult::Kind` 不变（timed 复用 `NeedAdvance`，靠 `StepResult.node_kind` 区分）；校验器不因上述字段新增错误码，也不检查 `content` 内部结构。
+
+### 3.5 禁止事项
 
 - 核心模块里出现任何具体字段名（`lines`、`zh`、`role` 等）。
 - 校验器因为游戏多了字段而报错。
@@ -170,7 +184,7 @@ StepResult SubmitPlayerChoice(Session &session, const std::string &edge_id);
 ### 5.1 框架负责的部分（结构合法）
 
 - 顶层字段：`version`、`nodes`、`edges`、`endings`、`declarations`、`entry_node_id`、`global_fallback_target_id`
-- 节点：`id`、`kind`（`presentation` / `router` / `action` / `terminal`）、`entry_effects`、`fallback_target_id`、`ending_id`、不透明的 `content`
+- 节点：`id`、`kind`（`presentation` / `timed` / `router` / `action` / `terminal`；`timed` 的挂起语义与表现层延时参数见 §3.4）、`entry_effects`、`fallback_target_id`、`ending_id`、不透明的 `content`
 - 边：`id`、`source_id`、`target_id`、`mode`（`auto` / `choice`）、`priority`、`guard`、`visibility_guard`、`effects`、`label`、`locked_hint`
 - 结局规则：`ending_id`、`priority`、`guard`
 - 确定性顺序：`(-priority, decl_index)` 升序

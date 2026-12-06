@@ -103,11 +103,12 @@ sd:/game_dev/             独立游戏包（SD 卡部署，可从外部素材重
 }
 ```
 
-`kind` 只能取四个值，语义完全不同：
+`kind` 只能取五个值，语义完全不同：
 
 | kind | 行为 | 是否有出口要求 |
 | --- | --- | --- |
 | `presentation` | 进入后**挂起**，等玩家推进或选择 | 有可用 choice ⇒ `NeedChoice`；无 choice 但有 auto ⇒ `NeedAdvance`；都没有 ⇒ 兜底 |
+| `timed` | 同 `presentation` 挂起渲染，但无选项时由表现层按毫秒**自动逐页推进**（详见 §13.9） | 无 selectable ⇒ `NeedAdvance`；有 selectable ⇒ 降级为 `NeedChoice` 手动选择 |
 | `router` | 静默自动流转，不挂起 | 必须有可用 auto 边，否则兜底 |
 | `action` | 同 `router`（纯执行 effects 后继续） | 同上 |
 | `terminal` | 结算结局，会话结束 | 无 |
@@ -990,6 +991,73 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 - 未声明 `cursorSe` 或 `assetId` 为空时不播放、不报错；`cursorSe` 不是对象时按未声明处理。特别注意：必须写在 `interaction` 内——裸写在 `content` 根不带 `interaction` 包装不会生效。
 - `cursorSe` 属表现层版本约定，核心不解析、`content` 原样透传，不提升 `format_version`。
 
+### 13.9 启动链演出能力（timed / flash / 底色 / 贴图淡入 / 停 SE）
+
+本节汇总一组**表现层**演出约定，用于表达「白闪 → LOGO → 白闪 → TITLE 停 500ms → 菜单贴图淡入 → 挂起」这类启动链。它们全部写在节点 `content` 内，核心只把 `content` 当不透明字符串透传；`format_version` 仍为 `1`，存档字段不变。这里描述的是**方向键 / 定时驱动**的演出能力：选项焦点仍由 ↑/↓ 切换、A 确认，框架没有鼠标悬停输入；`screenEffects` 不承诺 `after_ms` / `at_char` 等延迟语义。
+
+#### 13.9.1 定时节点 `kind: "timed"` 与 `dialogue.pacing.autoDelayMs`
+
+```json
+{
+  "id": "S_TITLE01",
+  "kind": "timed",
+  "content": {
+    "dialogue": { "text": "TITLE", "pacing": { "type": "auto", "autoDelayMs": 500 } }
+  }
+}
+```
+
+- `timed` 是展示态节点：像 `presentation` 一样挂起并渲染画面（核心 `NeedAdvance`），**不静默跨越**；与 `presentation` 的差别是挂起后由表现层计时，到点自动提交一次 `Advance`。
+- 延时值不在 core，而在 `content.dialogue.pacing.autoDelayMs`（正数毫秒）。用**原始毫秒**累计，与 `text_speed` 设置无关；timed 生效时不再走设置驱动的 `auto_advance` 翻页路径，避免双计时源叠加。
+- **逐页推进**：多页正文不是一页跳到下一节点。每次计时到点提交一次 `Advance`：非末页只翻到下一页并重新计时，末页才推进核心节点。
+- **有选项时降级**：若该节点存在 `selectable` 出边，核心返回 `NeedChoice`，自动推进不触发，退化为玩家手动选择（不崩溃）。`selectable` 由 guard 运行时求值，静态校验器不检查 timed 节点是否"不该有选项"，由包作者自行保证。
+- **非法值降级**：`autoDelayMs` 缺省、非数字或 ≤0 时退化为与 `presentation` 相同的手动推进语义，不 Fatal。
+- **读档 / 回溯恢复抑制**：恢复后 timed 的自动推进被抑制，玩家必须手动读完当前页并再推进到下一节点才恢复；避免读档瞬间画面自行跳走。恢复路径同时不重播闪光、不启动贴图淡入、不重发音效 / 语音。
+
+#### 13.9.2 淡入底色 `scene.background.transition.color`
+
+```json
+"scene": { "background": { "assetId": "logo", "transition": { "type": "fadeIn", "durationMs": 500, "color": "#FFFFFF" } } }
+```
+
+- `color` 可选字符串，支持 `#RRGGBB` 与 `rgb(r,g,b)`（分量允许空白 / 正负号，最终钳到 `0..255`）。
+- 空串、非法格式、非字符串一律回退框架固定底色 `RGB(14,16,26)`；不 Fatal。
+- `FadeIn` 分支与静态背景清屏使用该底色；`CrossFade` **不消费** `color`（两图交叉覆盖全屏，仍用固定底色）。
+- 这是"从某色底淡入"，与下一节"全屏闪光"是两种不同效果；同节点同时声明白底和白闪会叠加，由包作者避免语义重复，框架不检测冲突。
+
+#### 13.9.3 全屏闪光 `scene.screenEffects[]`
+
+```json
+"scene": { "screenEffects": [ { "type": "flash", "color": "#FFFFFF", "durationMs": 100 } ] }
+```
+
+- `screenEffects` 是节点级数组（一次性效果，换节点先清空）。本轮**只认严格匹配** `type: "flash"`；`white_flash` 等别名及未知 type 一律忽略并写节流日志，不 Fatal。
+- `color` 支持与 §13.9.2 相同的两种写法；非法 / 空值回退全强度白 `#FFFFFF`。
+- `durationMs` 是毫秒：大于 0 时色块 alpha 随经过时间从 0 线性升到 255，到时出队；≤0 / 非数字按"渲染一帧的全亮"处理。多个 flash 在同一节点内**串行**播放，不叠加。
+- 触发语义只有 `immediate`（节点进入时装配）。`timing` 字段虽会被解析保存，但本轮**不消费**，不承诺 `after_ms` / `at_char`。
+- 绘制顺序：正文 / 选项之后、HUD 之前叠全屏色块——闪光盖住画面元素，但调试 HUD 仍可见。该节点即使没有 `scene.background` 也会闪光（装配独立于背景过渡）。
+- 恢复路径不重播闪光队列；像素表现需按 §14.3 / 真机清单 §7a 人工验收。
+
+#### 13.9.4 贴图淡入 `menuMap.fadeMs`
+
+- 在 §13.6 的 `menuMap` 中增加可选整数 `fadeMs`（毫秒），缺省 `0` = 立即显示，保持旧包行为。
+- 合法范围 `0..1000000`；负数、非整数、超出范围一律钳到 `0`，不 Fatal。
+- 只影响贴图模式（`interaction.choiceStyle` 为 `map` / `hotspot_map`）的底图与 `focusAssetId` 焦点图：两者共用同一 alpha 淡入；core choice label 在其后绘制，不随之淡入。list 回退路径不受影响。
+- 读档 / 回溯恢复时不淡入，贴图完整显示。
+
+#### 13.9.5 进入节点停 SE `scene.stopSeOnEnter`
+
+```json
+"scene": { "stopSeOnEnter": true }
+```
+
+- 可选布尔，缺省 `false`，未声明的包行为完全不变。
+- 正常进入节点时停掉所有正在播放的 SE（在注入的 `AudioSink::stopAllSe()` 上实现），随后才按本节点 content 触发新的 SE / BGM；**语音通道保留，不受影响**。
+- 只在正常节点进入路径调用一次；读档 / 回溯恢复路径**不调用**。
+- 这是表现层回调，不在 core effect 白名单里，也不改 `format_version`。
+
+> 上述纯函数（颜色解析、alpha、淡入时长钳制、定时决策）与状态查询已有 host 单测覆盖；全屏闪光的实际颜色、淡入观感和停音听感必须在 Switch 真机按 `docs/switch-verification-checklist.md` §7a.9–7a.14 人工确认。
+
 ---
 
 ## 14. 平台后端与 M5 边界
@@ -1000,7 +1068,7 @@ M5 把平台能力收进 `platform::PlatformBackend` / `platform::AudioSink`（`
 
 - **真实音频**：`SwitchBackend` 经 SDL_mixer 播放 BGM / SE（44100 Hz / 立体声 / 8 声道），BGM 按路径去重。进入游戏时按 Stage 快照同步一次 BGM，离开游戏（Plus 返回标题、结局、加载失败等所有退出路径）再同步一次停止；音频初始化失败时降级为静音，不中断游戏。
 - **设置消费**：`settings` 的 `bgm_volume` / `se_volume` 在进入游戏时经 `setVolumes` 下发；`text_speed` / `auto_advance` 每次进入游戏时注入 VnView。
-- **节奏语义**：`text_speed` 是 `ReadingPace` 的节奏倍率（0..3 → 0.5 / 1 / 1.5 / 2 倍），影响 cue 计时、翻页节奏与 M6 逐字速度。`auto_advance` 仅在 `NeedAdvance` 挂起态按原始毫秒计时自动推进；`NeedChoice`、终态与错误态不自动推进，一次按键输入会清零计时。
+- **节奏语义**：`text_speed` 是 `ReadingPace` 的节奏倍率（0..3 → 0.5 / 1 / 1.5 / 2 倍），影响 cue 计时、翻页节奏与 M6 逐字速度。`auto_advance` 仅在 `NeedAdvance` 挂起态按原始毫秒计时自动推进；`NeedChoice`、终态与错误态不自动推进，一次按键输入会清零计时。`timed` 节点（§13.9.1）的节点级定时与设置驱动自动翻页互斥：前者生效时跳过后者，且不受 `text_speed` 影响。
 - **桌面 / Web 后端**：尚未实现；接口已平台解耦，后续按同一 `PlatformBackend` 契约接入。
 
 ### 14.2 仍未交付
