@@ -124,14 +124,20 @@
 
 ## 7b. 全局对话框布局（`manifest.dialogue_box`，本轮新增）
 
-> 验证包级 `dialogue_box` 的框体与正文落点。这是**纯视觉验收**：host 单测只覆盖 manifest 解析与归一化几何换算，框体是否真的位于画面下方、颜色与无正文节点的表现必须在真机确认。
-> 配置写在 `sd:/game_dev/packs/<包>/manifest.json` 根（不是 `content`），整包一套、无逐节点覆盖；`format_version` 仍为 `1`。原作坐标示例见 `docs/galgame-authoring-guide.md` §4.5 / `docs/framework-game-contract.md` §2.3。
+> 验证包级 `dialogue_box` 的框体与正文落点，以及可选子对象 `nameplate` 的说话人名牌。这是**纯视觉验收**：host 单测只覆盖 manifest 解析与归一化几何换算，框体 / 名牌是否真的位于预期位置、颜色与无正文节点的表现必须在真机确认。
+> 配置写在 `sd:/game_dev/packs/<包>/manifest.json` 根（不是 `content`），整包一套、无逐节点覆盖；`format_version` 仍为 `1`。原作坐标示例见 `docs/galgame-authoring-guide.md` §4.5 / `docs/framework-game-contract.md` §2.3；名牌示例见 `docs/galgame-authoring-guide.md` §4.6（**占位坐标，非原作实测值**，需真机调参）。
 
 - [ ] **7b.1** 给测试包的 `manifest.json` 写入原作坐标示例（`rect: [0.1220703125,0.76171875,0.74609375,0.2213541667]`、`color: "rgb(18,26,74)"`、`opacity: 0.667`、`text_rect: [0.14453125,0.7890625,0.724609375,0.1940104167]`、`line_height: 35`、`choice_lines: 2`），进入有正文节点：确认**半透明深蓝底框位于画面下方**（约屏幕 76%~98% 高度处），**正文起点落在框体左上内侧**（`(185,568)` 量级，即 `text_rect` 左上 `(0.14453125,0.7890625)` × 1280×720 后取整），不再贴画面顶部；行距约 35px，翻页正常。
 - [ ] **7b.2** 同配置走到有立绘的节点：确认框体盖在立绘之上（立绘底部被半透明框遮住、上层正文清晰可读），即绘制顺序为 背景 → CG → 立绘 → 框体 → 正文 → 选项。
 - [ ] **7b.3** 从 `manifest.json` **移除整个 `dialogue_box`**（或设为非法 `rect` / `text_rect`，如分量 >1 或宽高为 0）后重启：确认**恢复旧布局**——正文从画面顶部 `(70,96)` 起、行高 40、无底框，与未配置前逐像素一致，不 Fatal、不黑屏。
 - [ ] **7b.4** 有配置时进入 **LOGO / 包内菜单等 `dialogue.text` 为空的节点**：确认这些节点**不出现底框**（框体只在有正文时绘制）；返回有正文节点后底框重新出现。
 - [ ] **7b.5** 有配置时进入一个 **`NeedChoice`（list 选项）节点**：确认正文（约 2 行、`text_y≈568` 起）与选项面板**互不遮挡**——list 面板位于正文上方、选项文字完整可读，正文不被面板盖住；选项面板上移后不贴屏幕顶部。未配置 `dialogue_box` 的选项节点仍在画面底部显示列表（旧布局不变）。
+- [ ] **7b.6** 说话人名牌（本轮新增）：在 `dialogue_box` 内写入 `nameplate`（坐标均为**占位值**，非原作实测，需真机调参：`rect: [0.12,0.72,0.30,0.043]`、`text_rect: [0.145,0.723,0.27,0.035]`、`color: "rgb(18,26,74)"`、`opacity: 0.667`、`text_color: "rgb(234,238,248)"`），进入序章后确认：
+  - **带 `dialogue.speaker` 的节点显示名牌**，框内角色名按 `content.dialogue.speaker` 原样绘制（保留 `【】` 与全角空格，不折行 / 不裁剪、不遮挡正文）；
+  - **旁白节点（`speaker` 为空）不显示空名牌**，LOGO / 菜单等无正文节点也不出现名牌；
+  - **名牌不遮挡正文**（名牌在底框之后、正文之前绘制，正文完整可读）；
+  - **`NeedChoice` 节点名牌与选项面板互不遮挡**（面板仍在正文上方，名牌与面板文字均完整可读）。
+  - 从 `manifest.json` 移除 `nameplate` 后重启：确认名牌消失、其余画面逐像素不变（未配置包行为不变）。
 
 ---
 
@@ -205,6 +211,7 @@ python F:/tmp/build_sd_gamepack.py     # 生成 F:/ai/game_dev/gamepack_sd/game_
 - 语音回调注入、`interruptPrevious` 传递、assetId → 包内路径解析、音量映射；
 - 背景淡入 / crossfade / fadethrough 的 alpha 计算与两段切分、时长钳制、读档抑制状态重置；
 - **对话框配置**：`dialogue_box` 六字段解析、非法 `rect` / `text_rect` 整项禁用、归一化矩形 → 1280×720 像素换算、行高 / 缺省文字区推导、VnView 消费布局与「无正文不画框」gate（源码形状固定）；**框体实际落点 / 颜色 / 遮挡关系仍需真机按 §7b 确认**；
+- **名牌配置**：`nameplate` 五字段解析、非法 `rect` / `text_rect` 或映射后零尺寸**只禁用名牌**、归一化矩形 → 像素换算、颜色 / 透明度继承父对话框、`VnView` 在底框之后 / 正文之前绘制且 `speaker` 为空与 `Error`/`Ended` 早退（源码形状固定）；**名牌落点 / 颜色 / 遮挡与 NeedChoice 面板关系仍需真机按 §7b.6 确认**；
 - 样例字体覆盖全部中文菜单文案；
 - **解耦路径解析**：`sdmc:` / `romfs:` 绝对 URI 原样返回，不被拼成 `romfs:/sdmc:/...`（`tests/test_shell.cpp`）。
 

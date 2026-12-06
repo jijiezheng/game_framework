@@ -7,7 +7,7 @@
 > 实现细节见 `docs/superpowers/specs/2026-12-03-galgame-framework-design.md`，
 > 框架使用方式见 `docs/galgame-authoring-guide.md`。
 >
-> 最后核对：2026-12-06；§2.3 依据 `source/manifest/manifest.*` / `source/presentation/dialogue_box.h` / `source/vnview.cpp` 的实际实现，§3.5 依据 `source/presentation/character_layout.h` / `content.h` / `vnview.cpp` 的实际实现，§3.6 依据 `source/shell/shell.h` / `source/main.cpp` / `source/presentation/choice_render.h` / `source/presentation/platform_bindings.h` 的实际实现，§5.3 的运行时校验依据 `source/gamepack/pack_validation.*` 与运行时接线的实际实现，其余依据 `source/core/`。
+> 最后核对：2026-12-07；§2.3 依据 `source/manifest/manifest.*` / `source/presentation/dialogue_box.h` / `source/vnview.cpp` 的实际实现（含可选子对象 `dialogue_box.nameplate` 名牌），§3.5 依据 `source/presentation/character_layout.h` / `content.h` / `vnview.cpp` 的实际实现，§3.6 依据 `source/shell/shell.h` / `source/main.cpp` / `source/presentation/choice_render.h` / `source/presentation/platform_bindings.h` 的实际实现，§5.3 的运行时校验依据 `source/gamepack/pack_validation.*` 与运行时接线的实际实现，其余依据 `source/core/`。
 
 ---
 
@@ -46,7 +46,7 @@
 | `framework_min` | string | 否 | 运行本游戏所需的最低框架版本，如 `"3.1.0"` |
 | `assets` | object | 否 | `assetId` → 相对游戏包根目录的资源路径；未声明时框架不解析资源路径 |
 | `credits` | array | 否 | 制作人员列表，数组顺序保留；每项为含 `role`/`name` 字符串字段的对象，非对象或缺字段的条目忽略；未声明时为空 |
-| `dialogue_box` | object | 否 | 全局对话框布局（**包级展示配置，不属于 `content`**）：含 `rect` / `color` / `opacity` / `text_rect` / `line_height` / `choice_lines` 六字段，矩形为 0..1 归一化坐标（相对 1280×720）。`rect` 缺失 / 非法，或 `text_rect` **声明后**非法 → 整项按未声明处理、回退旧顶部布局；`text_rect` 缺失则由 `rect` 内缩推导。语义追加，`format_version` 保持 `1`。详见 §2.3 |
+| `dialogue_box` | object | 否 | 全局对话框布局（**包级展示配置，不属于 `content`**）：含 `rect` / `color` / `opacity` / `text_rect` / `line_height` / `choice_lines` 六字段，以及可选子对象 `nameplate`（说话人名牌，见 §2.3）；矩形为 0..1 归一化坐标（相对 1280×720）。`rect` 缺失 / 非法，或 `text_rect` **声明后**非法 → 整项按未声明处理、回退旧顶部布局；`text_rect` 缺失则由 `rect` 内缩推导。`nameplate` 非法只禁用名牌自身，不影响对话框。`format_version` 保持 `1`。详见 §2.3 |
 
 示例：
 
@@ -74,11 +74,11 @@
 - `boot` 为语义追加，`format_version` 保持 `1`；只接受 `"menu"` / `"game"`，未声明或非法/非字符串值一律按默认 `"menu"` 处理，行为与改动前一致。
 - `boot: "game"` 的语义仅为“选中包后是否跳过框架通用 Title 直接启动游戏”，不指定 LOGO、菜单项或资源；返回路径仍回到通用 Title。
 - `font` 指向的文件必须随游戏包分发，并覆盖壳层菜单文案的字符；框架不提供内置 TTF 字体，也不按文件名猜测字体。选择顺序为：容器索引 `font`（相对容器根）→ 第一个非空包的 `manifest.font`（相对包根）→ 单包回退 `manifest.font`；三级全空时阻断进入游戏，壳层菜单仍只画纯色，但 Fatal 屏会用框架内置 5x7 ASCII 点阵显示归一化诊断码。
-- `dialogue_box` 为语义追加，`format_version` 保持 `1`；未声明或非法时完全走旧布局（正文起点 `(70,96)`、宽 `1140`、行高 `40`），既有包逐像素不变。它是**包级**展示配置，整包一套，无逐节点覆盖，不进入 `content` 契约。
+- `dialogue_box` 为语义追加，`format_version` 保持 `1`；未声明或非法时完全走旧布局（正文起点 `(70,96)`、宽 `1140`、行高 `40`），既有包逐像素不变。它是**包级**展示配置，整包一套，无逐节点覆盖，不进入 `content` 契约。其可选子对象 `nameplate` 同为语义追加、同为包级无逐节点覆盖；未声明时名牌完全不绘制，既有包逐像素不变。
 
 ### 2.3 全局对话框布局 `dialogue_box`（表现层版本约定，非核心契约）
 
-`dialogue_box` 是可选对象，整包一套；核心不解析它，不因此提升 `format_version`（仍为 `1`），存档字段不变。对象含以下六个字段：
+`dialogue_box` 是可选对象，整包一套；核心不解析它，不因此提升 `format_version`（仍为 `1`），存档字段不变。对象含以下六个字段，以及一个可选子对象 `nameplate`（说话人名牌，见本节末）：
 
 | 字段 | 类型 | 解析与缺省 / 容错 |
 | --- | --- | --- |
@@ -104,7 +104,31 @@
 
 运行时行为（表现层版本约定）：`VnView` 以 1280×720 把归一化矩形先乘屏幕尺寸再 `llround` 换算为整数像素；映射后文字区宽或高非正时整项禁用（否则 Stage 会退化为每页一个字符）。`body_lines = max(1, floor(text_h / line_height))`。绘制顺序为 背景 → CG → 立绘 → **对话框填充** → 正文 → 选项，框体覆盖立绘底部；仅当前节点 `dialogue.text` 非空时绘制框体，LOGO / 菜单等无正文节点不出现底框。正文起点为 `text_rect` 左上圆整坐标、行距为 `line_height`，页大小仍由 Stage 唯一提供。`NeedChoice` 的 list 面板用纯函数 `ChoicePanelY(text_y, panel_h, screen_h)` 放在正文上方（`text_y - 8 - panel_h`，钳到 `[8, max(8, screen_h - 8 - panel_h)]`），不遮挡正文；未配置时保持旧的底部面板。贴图菜单不受影响。
 
-**非目标**：不做逐节点开关 / 覆盖，不渲染说话人姓名，不新增贴图框资源字段（原作为纯色填充）。像素正确性由 Switch 真机验收（见 `docs/switch-verification-checklist.md` §7b）。
+**可选子对象 `nameplate`（说话人名牌）**：整包一套，无逐节点覆盖，不属于 `content`，`format_version` 保持 `1`。它在 `dialogue_box` 之下声明；只有声明了有效 `nameplate` 才绘制名牌，否则行为与上一轮完全一致。字段如下：
+
+| 字段 | 类型 | 默认值 | 解析与非法回退 |
+| --- | --- | --- | --- |
+| `rect` | `[x,y,w,h]` | 无（必需） | 四项有限、落在 `0..1`（相对 1280×720），`w`/`h` 必须为正；缺失或非法 → **只禁用名牌**，对话框与正文不受影响 |
+| `text_rect` | `[x,y,w,h]` | 由 `rect` 内缩推导：`(x+12, y+6, w-24, h-12)` 像素 | 与 `rect` 同校验；**声明了但非法 → 只禁用名牌**（不走内缩推导）；映射后文字区宽或高非正 → 禁用名牌 |
+| `color` | string | 继承 `dialogue_box.color`（再回退固定深蓝 `(14,16,26)`） | `#RRGGBB` / `rgb(r,g,b)`；非法或缺失 → 继承父对话框色，不禁用名牌 |
+| `opacity` | number `0..1` | 继承 `dialogue_box.opacity`（解析层缺省 `-1.0`，布局层取父 `alpha/255.0`） | 越界钳位；非数字 / 非有限 → 按未声明继承父透明度；最终 alpha 为 `round(opacity*255)` |
+| `text_color` | string | `{234,238,248}`（与正文同色） | 颜色字符串；非法或缺失 → 回退 `{234,238,248}`，不禁用名牌 |
+
+示例（**占位示例**，非原作实测坐标；原作名牌精确屏幕位置尚无一手证据，需真机调参。下列是 0..1 **归一化值**，不是 1024×768 原作像素）：
+
+```json
+"nameplate": {
+  "rect": [0.12, 0.72, 0.30, 0.043],
+  "text_rect": [0.145, 0.723, 0.27, 0.035],
+  "color": "rgb(18,26,74)",
+  "opacity": 0.667,
+  "text_color": "rgb(234,238,248)"
+}
+```
+
+运行时行为：`BuildNameplateLayout` 复用对话框的同一套 `validQuad` / `mapToScreen` / `clampToInt` 纯函数，把归一化矩形先乘屏幕尺寸再 `llround` 换算成整数像素。绘制顺序为 背景 → CG → 立绘 → 对话框填充 → **名牌** → 正文 → 选项，名牌画在底框之后、正文之前。仅当名牌布局启用、`content.dialogue.speaker` 非空且当前节点不是 `Error` / `Ended` 时绘制——旁白节点不画空名牌。**说话人字符串原样绘制**：保留 `【】` 与全角空格，不做剥离 / 归一化 / 折行 / 裁剪，超长文本由包侧控制；名牌字号沿用正文 `mFont`，不引入字号切换。字形覆盖由包侧字体保证（设计阶段取证确认样例字体覆盖 36/36 唯一字符，未新增字体覆盖单测）。`nameplate` 非法只影响名牌自身，父对话框布局与其它 manifest 字段不变；未声明时完全不绘制名牌，既有包逐像素不变。像素正确性由 Switch 真机验收（见 `docs/switch-verification-checklist.md` §7b）。
+
+**非目标**：不做逐节点开关 / 覆盖，不新增贴图框资源字段（原作为纯色填充）。像素正确性由 Switch 真机验收（见 `docs/switch-verification-checklist.md` §7b）。
 
 ---
 
