@@ -399,6 +399,7 @@ StepResult MakeSuspend(StepResult::Kind kind, const Session &session, const Node
                        const std::vector<ChoiceView> &views) {
     StepResult result = MakeResult(kind, session);
     result.node_id = node.id;
+    result.node_kind = node.kind;
     result.content_raw = node.content_raw;
     result.choices = views;
     return result;
@@ -502,7 +503,8 @@ VisitOutcome VisitCurrentNode(Session &session, StepResult &result, std::string 
     if (node->kind == "router" || node->kind == "action") {
         return StepSilentNode(session, *node, result, reason);
     }
-    if (node->kind == "presentation") {
+    // timed 与 presentation 同属展示态：挂起等推进，不静默跨越
+    if (node->kind == "presentation" || node->kind == "timed") {
         session.silent_steps = 0;
         return DecidePresentation(session, *node, result, reason);
     }
@@ -521,7 +523,7 @@ VisitOutcome ResumeSuspended(Session &session, StepResult &result, std::string &
         return VisitOutcome::Failed;
     }
     // 只有展示节点才可能挂起：节点类型不符说明会话状态被外部破坏
-    if (node->kind != "presentation") {
+    if (node->kind != "presentation" && node->kind != "timed") {
         result = MakeStructuralFailure(session, node->id, kReasonNodeKindMismatch,
                                         Status::InvalidSessionState);
         return VisitOutcome::Failed;
