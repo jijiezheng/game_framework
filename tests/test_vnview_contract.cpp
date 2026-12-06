@@ -418,7 +418,8 @@ TEST(main_wires_dialogue_box_layout) {
     const std::string source = readSource("source/main.cpp");
     CHECK(contains(source, "#include \"presentation/dialogue_box.h\""));
     CHECK(contains(source, "BuildDialogueBoxLayout(pack.manifest.dialogue_box, 1280, 720)"));
-    CHECK(contains(source, "stopSeCallback, &audio_ctx, dialogue_box)"));
+    // VnView 实参表末尾追加了 nameplate，这里只固定 dialogue_box 仍在 audio_ctx 之后。
+    CHECK(contains(source, "stopSeCallback, &audio_ctx, dialogue_box"));
 }
 
 TEST(vnview_legacy_layout_unchanged) {
@@ -439,4 +440,74 @@ TEST(main_marks_all_packs_unplayable_on_no_font) {
     CHECK(blocked != std::string::npos);
     CHECK(no_font < boot);
     CHECK(blocked < boot);
+}
+
+TEST(vnview_has_nameplate_member_and_parameter) {
+    const std::string header = readSource("source/vnview.h");
+    CHECK(contains(header, "NameplateLayout mNameplate"));
+    CHECK(contains(header, "nameplate ="));
+}
+
+TEST(vnview_renders_nameplate_between_box_and_body) {
+    const std::string source = readSource("source/vnview.cpp");
+    // 三段都取 find 偏移后比较，不用 substr(fn) 延伸到文件尾。
+    const std::string::size_type box = source.find("renderDialogueBox();");
+    const std::string::size_type nameplate = source.find("renderNameplate();");
+    const std::string::size_type body = source.find("renderBody();");
+    CHECK(box != std::string::npos);
+    CHECK(nameplate != std::string::npos);
+    CHECK(body != std::string::npos);
+    CHECK(box < nameplate && nameplate < body);
+}
+
+TEST(vnview_nameplate_gates_on_speaker_and_kind) {
+    const std::string source = readSource("source/vnview.cpp");
+    // 用成对 find 限定 renderNameplate 函数体，避免命中别的函数。
+    const std::string body = memberBody(source, "void VnView::renderNameplate()");
+    CHECK(!body.empty());
+    CHECK(contains(body, "dialogue.speaker.empty()"));
+    CHECK(contains(body, "StepResult::Kind::Error"));
+    CHECK(contains(body, "StepResult::Kind::Ended"));
+}
+
+TEST(vnview_nameplate_restores_sdl_state) {
+    const std::string source = readSource("source/vnview.cpp");
+    const std::string body = memberBody(source, "void VnView::renderNameplate()");
+    CHECK(!body.empty());
+    const std::string::size_type get_blend = body.find("SDL_GetRenderDrawBlendMode");
+    const std::string::size_type get_color = body.find("SDL_GetRenderDrawColor");
+    const std::string::size_type fill = body.find("SDL_RenderFillRect");
+    const std::string::size_type put_blend =
+        body.find("SDL_SetRenderDrawBlendMode(mRen, old_blend)");
+    const std::string::size_type put_color =
+        body.find("SDL_SetRenderDrawColor(mRen, old_r, old_g, old_b, old_a)");
+    CHECK(get_blend != std::string::npos);
+    CHECK(get_color != std::string::npos);
+    CHECK(fill != std::string::npos);
+    CHECK(put_blend != std::string::npos);
+    CHECK(put_color != std::string::npos);
+    CHECK(get_blend < fill && get_color < fill);
+    CHECK(fill < put_blend && fill < put_color);
+}
+
+TEST(vnview_nameplate_draws_speaker_text) {
+    const std::string source = readSource("source/vnview.cpp");
+    const std::string body = memberBody(source, "void VnView::renderNameplate()");
+    CHECK(!body.empty());
+    CHECK(contains(body,
+                   "drawText(mRen, mFont, mStage.content().dialogue.speaker.c_str()"));
+    CHECK(contains(body, "mNameplate.text_x"));
+}
+
+TEST(main_wires_nameplate_layout) {
+    const std::string source = readSource("source/main.cpp");
+    CHECK(contains(source,
+                   "BuildNameplateLayout(pack.manifest.dialogue_box.nameplate"));
+    // VnView view(...) 的实参表必须包含 nameplate，按配对 find 限定范围。
+    const std::string::size_type call = source.find("VnView view(");
+    CHECK(call != std::string::npos);
+    const std::string::size_type close = source.find(");", call);
+    CHECK(close != std::string::npos);
+    const std::string args = source.substr(call, close - call);
+    CHECK(contains(args, "nameplate"));
 }

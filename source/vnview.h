@@ -47,7 +47,9 @@ public:
            presentation::StopSeFn stop_se = nullptr,
            void *stop_context = nullptr,
            const presentation::DialogueBoxLayout &dialogue_box =
-               presentation::DialogueBoxLayout());
+               presentation::DialogueBoxLayout(),
+           const presentation::NameplateLayout &nameplate =
+               presentation::NameplateLayout());
     // 旧的 4 参构造保留：日志音频回调 + 默认阅读设置，供既有宿主调用方使用
     VnView(SDL_Renderer *ren, TTF_Font *font,
            ResolveAssetPathFn resolve_asset, void *resolve_context);
@@ -107,6 +109,8 @@ private:
     presentation::Stage mStage;
     // 全局对话框布局：默认构造即禁用，老包沿用 kTextX / kBodyTop / kLineH
     presentation::DialogueBoxLayout mDialogueBox;
+    // 说话人名牌布局：默认构造即禁用，未配置包不产生任何绘制
+    presentation::NameplateLayout mNameplate;
     ResolveAssetPathFn mResolveAsset;
     void *mResolveContext;
     SystemActionFn mSystemAction = nullptr;
@@ -169,6 +173,8 @@ private:
                             double scale, presentation::Anchor anchor, bool dimmed);
     // 立绘之后、正文之前的纯色对话框；无正文节点不绘制
     void renderDialogueBox();
+    // 对话框之后、正文之前的说话人名牌；未配置 / 空说话人 / 终态不绘制
+    void renderNameplate();
     void renderBody();
     void renderChoices();
     // 闪光盖住画面元素，但必须在 HUD 之前绘制

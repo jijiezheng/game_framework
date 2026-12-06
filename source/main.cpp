@@ -332,10 +332,13 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
     // VnView 走旧排版。load:N 重启同样经过 runGame 的这一构造点。
     const presentation::DialogueBoxLayout dialogue_box =
         presentation::BuildDialogueBoxLayout(pack.manifest.dialogue_box, 1280, 720);
+    const presentation::NameplateLayout nameplate =
+        presentation::BuildNameplateLayout(pack.manifest.dialogue_box.nameplate,
+                                           dialogue_box, 1280, 720);
     VnView view(renderer, font, resolveAssetPath, &resolve_ctx,
                 playSeCallback, &audio_ctx, playBgmCallback, &audio_ctx,
                 reading_settings, playVoiceCallback, &audio_ctx,
-                stopSeCallback, &audio_ctx, dialogue_box);
+                stopSeCallback, &audio_ctx, dialogue_box, nameplate);
     view.setSystemAction(&recordSystemAction, &system_action);
     platform::AudioSink *audio = backend.audio();
     if (audio != nullptr) {

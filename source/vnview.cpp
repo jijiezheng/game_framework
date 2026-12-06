@@ -72,7 +72,8 @@ VnView::VnView(void *ren, void *font,
                const presentation::ReadingSettings &reading_settings,
                presentation::PlayVoiceFn play_voice, void *voice_context,
                presentation::StopSeFn stop_se, void *stop_context,
-               const presentation::DialogueBoxLayout &dialogue_box)
+               const presentation::DialogueBoxLayout &dialogue_box,
+               const presentation::NameplateLayout &nameplate)
     : mRen(static_cast<SDL_Renderer *>(ren)),
       mFont(static_cast<TTF_Font *>(font)),
       mPace(reading_settings),
@@ -86,6 +87,7 @@ VnView::VnView(void *ren, void *font,
              play_se, se_context, play_bgm, bgm_context,
              play_voice, voice_context, stop_se, stop_context),
       mDialogueBox(dialogue_box),
+      mNameplate(nameplate),
       mResolveAsset(resolve_asset),
       mResolveContext(resolve_context) {
 }
@@ -95,7 +97,8 @@ VnView::VnView(SDL_Renderer *ren, TTF_Font *font,
     : VnView(ren, font, resolve_asset, resolve_context,
              playSe, nullptr, playBgm, nullptr,
              presentation::ReadingSettings(), nullptr, nullptr, nullptr, nullptr,
-             presentation::DialogueBoxLayout()) {
+             presentation::DialogueBoxLayout(),
+             presentation::NameplateLayout()) {
 }
 
 VnView::~VnView() {
@@ -423,6 +426,7 @@ void VnView::render() {
     renderCg();
     renderCharacters();
     renderDialogueBox();
+    renderNameplate();
     renderBody();
     renderChoices();
     // 闪光盖住画面元素，但调试 HUD 始终可见
@@ -649,6 +653,42 @@ void VnView::renderDialogueBox() {
     SDL_RenderFillRect(mRen, &box);
     SDL_SetRenderDrawBlendMode(mRen, old_blend);
     SDL_SetRenderDrawColor(mRen, old_r, old_g, old_b, old_a);
+}
+
+void VnView::renderNameplate() {
+    if (!mNameplate.enabled) {
+        return;
+    }
+    // 叙述节点 / 终态节点没有说话人：不得画空名牌。三道 gate 全在 SDL 状态改动之前。
+    if (mStage.content().dialogue.speaker.empty()) {
+        return;
+    }
+    const StepResult::Kind kind = mStage.kind();
+    if (kind == StepResult::Kind::Error || kind == StepResult::Kind::Ended) {
+        return;
+    }
+    // 与 renderDialogueBox 同形：保存/恢复 blend 与 draw color，不污染后续绘制。
+    SDL_BlendMode old_blend = SDL_BLENDMODE_NONE;
+    Uint8 old_r = 255, old_g = 255, old_b = 255, old_a = 255;
+    SDL_GetRenderDrawBlendMode(mRen, &old_blend);
+    SDL_GetRenderDrawColor(mRen, &old_r, &old_g, &old_b, &old_a);
+    SDL_SetRenderDrawBlendMode(mRen, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(mRen, static_cast<Uint8>(mNameplate.color.r),
+                           static_cast<Uint8>(mNameplate.color.g),
+                           static_cast<Uint8>(mNameplate.color.b),
+                           static_cast<Uint8>(mNameplate.alpha));
+    const SDL_Rect box = {mNameplate.x, mNameplate.y, mNameplate.w, mNameplate.h};
+    SDL_RenderFillRect(mRen, &box);
+    SDL_SetRenderDrawBlendMode(mRen, old_blend);
+    SDL_SetRenderDrawColor(mRen, old_r, old_g, old_b, old_a);
+    // 说话人字符串原样绘制：不剥 【】、不归一化空格、不折行、不裁剪；
+    // 字号沿用全局 mFont，逐字显示由正文打字机负责，名牌始终整串可见。
+    const SDL_Color speaker_color = {
+        static_cast<Uint8>(mNameplate.text_color.r),
+        static_cast<Uint8>(mNameplate.text_color.g),
+        static_cast<Uint8>(mNameplate.text_color.b), 255};
+    drawText(mRen, mFont, mStage.content().dialogue.speaker.c_str(),
+             mNameplate.text_x, mNameplate.text_y, speaker_color);
 }
 
 void VnView::renderBody() {
