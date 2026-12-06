@@ -3,6 +3,7 @@
 // 本文件由 test_main.cpp 直接 #include，不加入 tests/CMakeLists.txt 的源文件列表。
 #include "test_harness.h"
 
+#include <limits>
 #include <string>
 
 #include <json.hpp>
@@ -149,4 +150,32 @@ TEST(parse_menu_map_fade_ms_clamps_oversized) {
     CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 0);
     doc["menuMap"]["fadeMs"] = 1000000;
     CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 1000000);
+}
+
+TEST(parse_menu_map_fade_ms_wraparound_values_clamp_to_zero) {
+    nlohmann::json doc;
+    doc["menuMap"]["mapAssetId"] = "map";
+
+    // int 回绕后可能落进 [0, 1000000]：先窄化再判范围的旧实现会漏钳。
+    doc["menuMap"]["fadeMs"] = 4294967296LL; // -> 0
+    CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 0);
+    doc["menuMap"]["fadeMs"] = 4294967296ULL; // unsigned -> 0
+    CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 0);
+    doc["menuMap"]["fadeMs"] = 4294967295ULL; // unsigned -> -1
+    CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 0);
+    doc["menuMap"]["fadeMs"] = 4294967296LL + 500LL; // -> 500
+    CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 0);
+    // unsigned 大于 LONG_MAX 时不得先转成 long long（实现定义）。
+    doc["menuMap"]["fadeMs"] = std::numeric_limits<unsigned long long>::max();
+    CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 0);
+
+    // 合法值、负数、非数字与缺失字段保持既有行为。
+    doc["menuMap"]["fadeMs"] = 500;
+    CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 500);
+    doc["menuMap"]["fadeMs"] = -1;
+    CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 0);
+    doc["menuMap"]["fadeMs"] = "500";
+    CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 0);
+    doc["menuMap"].erase("fadeMs");
+    CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 0);
 }

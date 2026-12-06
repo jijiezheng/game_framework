@@ -305,3 +305,68 @@ TEST(stage_stop_se_not_called_on_restore) {
     CHECK(restored.onAfterRestore(step));
     CHECK(stops.count == 0);
 }
+
+TEST(timed_rewind_keeps_suppression) {
+    Graph graph = MakeTimedStageChain(
+        "{\"scene\":{\"stopSeOnEnter\":true},\"dialogue\":{\"text\":\"a\\nb\","
+        "\"pacing\":{\"autoDelayMs\":500}}}",
+        "{\"dialogue\":{\"text\":\"end\",\"pacing\":{\"autoDelayMs\":700}}}");
+    RewindStore store;
+    StopRecord stops;
+    Stage stage(StageLayout{100, 1, 1}, FixedMeasure, nullptr, NoPlay, nullptr,
+                nullptr, nullptr, nullptr, nullptr, RecordStopSe, &stops);
+    CHECK(stage.load(graph));
+    CHECK(stage.autoAdvanceDelayMs() == 500);
+    CHECK(stops.count == 1);
+    CHECK(RecordCheckpoint(store, stage.session().state.history.size(),
+                           stage.session().state) == Status::Ok);
+
+    // 读完首节点两页并进入下一节点，再回溯到首节点快照。
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_TIMED2");
+    StepResult step;
+    CHECK(RewindToStep(stage.session(), store, 0, step) == Status::Ok);
+    CHECK(step.kind == StepResult::Kind::NeedAdvance);
+    CHECK(step.node_id == "S_TIMED");
+    CHECK(step.node_kind == "timed");
+
+    // Rewind 走的是快照恢复路径：与读档一样必须静默并抑制自动推进。
+    CHECK(stage.onAfterRestore(step));
+    CHECK(stage.timedRestoreSuppressed());
+    CHECK(stage.autoAdvanceDelayMs() == -1);
+    CHECK(stops.count == 1);
+
+    // 页内翻页仍抑制；推进到下一节点后恢复正常自动推进。
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.autoAdvanceDelayMs() == -1);
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_TIMED2");
+    CHECK(!stage.timedRestoreSuppressed());
+    CHECK(stage.autoAdvanceDelayMs() == 700);
+}
+
+TEST(stop_se_called_once_across_pages) {
+    Graph graph = MakeTimedStageChain(
+        "{\"scene\":{\"stopSeOnEnter\":true},\"dialogue\":{\"text\":\"a\\nb\"}}",
+        "{\"scene\":{\"stopSeOnEnter\":true},\"dialogue\":{\"text\":\"c\\nd\"}}");
+    StopRecord stops;
+    Stage stage(StageLayout{100, 1, 1}, FixedMeasure, nullptr, NoPlay, nullptr,
+                nullptr, nullptr, nullptr, nullptr, RecordStopSe, &stops);
+    CHECK(stage.load(graph));
+    CHECK(stops.count == 1); // 首节点进入时调一次
+    CHECK(stage.pageCount() == 2);
+
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.page() == 1);
+    CHECK(stops.count == 1); // 翻页不重复调用
+
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_TIMED2");
+    CHECK(stops.count == 2); // 下一节点声明了 stopSeOnEnter，进入时再调一次
+    CHECK(stage.pageCount() == 2);
+
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.page() == 1);
+    CHECK(stops.count == 2); // 第二节点翻页同样不重复调用
+}

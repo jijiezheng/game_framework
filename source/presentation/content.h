@@ -585,12 +585,23 @@ inline MenuMapView parseMenuMap(const json &root) {
     out.map_asset_id = detail::str(*menu, "mapAssetId");
     out.focus_asset_id = detail::str(*menu, "focusAssetId");
     out.show_choice_labels = detail::boolean(*menu, "showChoiceLabels", true);
-    out.fade_ms = detail::integer(*menu, "fadeMs", 0);
-    // detail::integer 的 int 静态转换可能让超大值回绕成负数或大正数：
-    // 两者都视为非法，钳到 0；上限内的值保持原样。
-    const int kMaxFadeMs = 1000000;
-    if (out.fade_ms < 0 || out.fade_ms > kMaxFadeMs) {
-        out.fade_ms = 0;
+    // fadeMs 不能直接走 detail::integer：其 int 静态转换会让 4294967296
+    // 这类值回绕为 0/正数，事后按 int 判范围已无法识破。这里先按 64 位读取，
+    // 判定合法后再窄化；unsigned 先与 1000000ULL 比较，避免转成 long long
+    // 时触发实现定义行为（例如超过 LONG_MAX 的值）。
+    const json *fade = member(*menu, "fadeMs");
+    if (fade != nullptr) {
+        if (fade->is_number_unsigned()) {
+            const unsigned long long raw = fade->get<unsigned long long>();
+            if (raw <= 1000000ULL) {
+                out.fade_ms = static_cast<int>(raw);
+            }
+        } else if (fade->is_number_integer()) {
+            const long long raw = fade->get<long long>();
+            if (raw >= 0 && raw <= 1000000LL) {
+                out.fade_ms = static_cast<int>(raw);
+            }
+        }
     }
     const json *items = member(*menu, "items");
     if (items == nullptr || !items->is_array()) {
