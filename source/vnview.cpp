@@ -71,14 +71,21 @@ VnView::VnView(void *ren, void *font,
                presentation::PlayBgmFn play_bgm, void *bgm_context,
                const presentation::ReadingSettings &reading_settings,
                presentation::PlayVoiceFn play_voice, void *voice_context,
-               presentation::StopSeFn stop_se, void *stop_context)
+               presentation::StopSeFn stop_se, void *stop_context,
+               const presentation::DialogueBoxLayout &dialogue_box)
     : mRen(static_cast<SDL_Renderer *>(ren)),
       mFont(static_cast<TTF_Font *>(font)),
       mPace(reading_settings),
-      mStage(presentation::StageLayout(kTextW, kBodyLines, kChoiceBodyLines),
+      // 配置有效时按派生排版分页；禁用时保持旧 StageLayout，逐像素不变。
+      mStage(dialogue_box.enabled
+                 ? presentation::StageLayout(dialogue_box.text_w,
+                                             dialogue_box.body_lines,
+                                             dialogue_box.choice_lines)
+                 : presentation::StageLayout(kTextW, kBodyLines, kChoiceBodyLines),
              measureText, static_cast<TTF_Font *>(font),
              play_se, se_context, play_bgm, bgm_context,
              play_voice, voice_context, stop_se, stop_context),
+      mDialogueBox(dialogue_box),
       mResolveAsset(resolve_asset),
       mResolveContext(resolve_context) {
 }
@@ -87,7 +94,8 @@ VnView::VnView(SDL_Renderer *ren, TTF_Font *font,
                ResolveAssetPathFn resolve_asset, void *resolve_context)
     : VnView(ren, font, resolve_asset, resolve_context,
              playSe, nullptr, playBgm, nullptr,
-             presentation::ReadingSettings()) {
+             presentation::ReadingSettings(), nullptr, nullptr, nullptr, nullptr,
+             presentation::DialogueBoxLayout()) {
 }
 
 VnView::~VnView() {
@@ -414,6 +422,7 @@ void VnView::render() {
     renderBackground();
     renderCg();
     renderCharacters();
+    renderDialogueBox();
     renderBody();
     renderChoices();
     // 闪光盖住画面元素，但调试 HUD 始终可见
@@ -616,6 +625,32 @@ void VnView::drawCharacterLayer(const std::string &asset_id, double x, double y,
     }
 }
 
+void VnView::renderDialogueBox() {
+    if (!mDialogueBox.enabled) {
+        return;
+    }
+    // LOGO / 菜单等无正文节点不画底框：gate 必须早于任何绘制状态改动。
+    const presentation::ContentView &content = mStage.content();
+    if (content.dialogue.text.empty()) {
+        return;
+    }
+    // 保存/恢复 blend 与 draw color，避免污染后续正文 / 选项 / HUD 绘制。
+    SDL_BlendMode old_blend = SDL_BLENDMODE_NONE;
+    Uint8 old_r = 255, old_g = 255, old_b = 255, old_a = 255;
+    SDL_GetRenderDrawBlendMode(mRen, &old_blend);
+    SDL_GetRenderDrawColor(mRen, &old_r, &old_g, &old_b, &old_a);
+    SDL_SetRenderDrawBlendMode(mRen, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(mRen, static_cast<Uint8>(mDialogueBox.color.r),
+                           static_cast<Uint8>(mDialogueBox.color.g),
+                           static_cast<Uint8>(mDialogueBox.color.b),
+                           static_cast<Uint8>(mDialogueBox.alpha));
+    const SDL_Rect box = {mDialogueBox.x, mDialogueBox.y, mDialogueBox.w,
+                          mDialogueBox.h};
+    SDL_RenderFillRect(mRen, &box);
+    SDL_SetRenderDrawBlendMode(mRen, old_blend);
+    SDL_SetRenderDrawColor(mRen, old_r, old_g, old_b, old_a);
+}
+
 void VnView::renderBody() {
     // 页大小以 Stage 状态为准，绘制起点不复制 Stage 的分页规则
     const size_t page_size = mStage.pageSize();
@@ -625,16 +660,19 @@ void VnView::renderBody() {
     // 页内 revealed 必须换成全局序号再截断，否则多页时会取错前缀
     const std::vector<std::string> visible =
         presentation::VisiblePrefix(lines, revealedCharIndex());
-    int y = kBodyTop;
+    // 未配置时保持旧起点与行距；配置后文字区/行高完全由布局决定。
+    const int text_x = mDialogueBox.enabled ? mDialogueBox.text_x : kTextX;
+    const int line_h = mDialogueBox.enabled ? mDialogueBox.line_height : kLineH;
+    int y = mDialogueBox.enabled ? mDialogueBox.text_y : kBodyTop;
     for (size_t i = 0; i < page_size; ++i) {
         const size_t index = start + i;
         if (index >= lines.size() || index >= visible.size()) {
             break;
         }
         if (!visible[index].empty()) {
-            drawText(mRen, mFont, visible[index].c_str(), kTextX, y, body);
+            drawText(mRen, mFont, visible[index].c_str(), text_x, y, body);
         }
-        y += kLineH;
+        y += line_h;
     }
 }
 

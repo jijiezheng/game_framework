@@ -20,6 +20,7 @@
 #include "manifest/manifest.h"
 #include "platform/file_save_backend.h"
 #include "platform/filesystem_provider.h"
+#include "presentation/dialogue_box.h"
 #include "presentation/platform_bindings.h"
 #include "shell/pack_index.h"
 #include "shell/shell.h"
@@ -327,10 +328,14 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
     const shell::ShellSettings settings = shell::detail::LoadSettings(settings_backend);
     const presentation::ReadingSettings reading_settings(settings.text_speed,
                                                           settings.auto_advance);
+    // 包级对话框配置：老包未声明时 BuildDialogueBoxLayout 返回禁用布局，
+    // VnView 走旧排版。load:N 重启同样经过 runGame 的这一构造点。
+    const presentation::DialogueBoxLayout dialogue_box =
+        presentation::BuildDialogueBoxLayout(pack.manifest.dialogue_box, 1280, 720);
     VnView view(renderer, font, resolveAssetPath, &resolve_ctx,
                 playSeCallback, &audio_ctx, playBgmCallback, &audio_ctx,
                 reading_settings, playVoiceCallback, &audio_ctx,
-                stopSeCallback, &audio_ctx);
+                stopSeCallback, &audio_ctx, dialogue_box);
     view.setSystemAction(&recordSystemAction, &system_action);
     platform::AudioSink *audio = backend.audio();
     if (audio != nullptr) {

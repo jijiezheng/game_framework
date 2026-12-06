@@ -20,6 +20,7 @@
 #include "core/graph.h"
 #include "platform/platform_backend.h"
 #include "presentation/background_fade.h"
+#include "presentation/dialogue_box.h"
 #include "presentation/platform_bindings.h"
 #include "presentation/character_layout.h"
 #include "presentation/reading_pace.h"
@@ -44,7 +45,9 @@ public:
            presentation::PlayVoiceFn play_voice = nullptr,
            void *voice_context = nullptr,
            presentation::StopSeFn stop_se = nullptr,
-           void *stop_context = nullptr);
+           void *stop_context = nullptr,
+           const presentation::DialogueBoxLayout &dialogue_box =
+               presentation::DialogueBoxLayout());
     // 旧的 4 参构造保留：日志音频回调 + 默认阅读设置，供既有宿主调用方使用
     VnView(SDL_Renderer *ren, TTF_Font *font,
            ResolveAssetPathFn resolve_asset, void *resolve_context);
@@ -102,6 +105,8 @@ private:
     // 进入游戏时由注入设置构造，游戏过程中不重新配置
     presentation::ReadingPace mPace;
     presentation::Stage mStage;
+    // 全局对话框布局：默认构造即禁用，老包沿用 kTextX / kBodyTop / kLineH
+    presentation::DialogueBoxLayout mDialogueBox;
     ResolveAssetPathFn mResolveAsset;
     void *mResolveContext;
     SystemActionFn mSystemAction = nullptr;
@@ -162,6 +167,8 @@ private:
     // 按归一化变换绘制单层立绘；变换已由调用方解析（继承或覆盖）。
     void drawCharacterLayer(const std::string &asset_id, double x, double y,
                             double scale, presentation::Anchor anchor, bool dimmed);
+    // 立绘之后、正文之前的纯色对话框；无正文节点不绘制
+    void renderDialogueBox();
     void renderBody();
     void renderChoices();
     // 闪光盖住画面元素，但必须在 HUD 之前绘制

@@ -330,6 +330,38 @@ TEST(vnview_platform_bindings_injected_before_typing) {
           first != std::string::npos);
 }
 
+TEST(vnview_uses_configured_dialogue_box_layout) {
+    // VnView 必须消费 Task 1 的 DialogueBoxLayout：框体、文字起点与行高都来自配置。
+    const std::string source = readSource("source/vnview.cpp");
+    CHECK(contains(source, "renderDialogueBox()"));
+    CHECK(contains(source, "mDialogueBox.enabled"));
+    CHECK(contains(source, "mDialogueBox.text_x"));
+    CHECK(contains(source, "mDialogueBox.line_height"));
+}
+
+TEST(vnview_dialogue_box_draws_only_with_text) {
+    // LOGO / 菜单等无正文节点不得出现底框：gate 必须在填充之前早退。
+    const std::string source = readSource("source/vnview.cpp");
+    const std::string::size_type fn = source.find("void VnView::renderDialogueBox()");
+    CHECK(fn != std::string::npos);
+    // 缺失时不能 substr(npos)：异常关闭的构建会直接 fail-fast，吞掉后续测试结果。
+    const std::string body =
+        fn == std::string::npos ? std::string() : source.substr(fn);
+    const std::string::size_type gate = body.find("content.dialogue.text.empty()");
+    const std::string::size_type fill = body.find("SDL_RenderFillRect");
+    CHECK(gate != std::string::npos);
+    CHECK(fill != std::string::npos);
+    CHECK(gate < fill);
+}
+
+TEST(vnview_legacy_layout_unchanged) {
+    // 未配置 dialogue_box 的包必须逐像素保持旧排版。
+    const std::string source = readSource("source/vnview.cpp");
+    CHECK(contains(source, "constexpr int kBodyTop = 96;"));
+    CHECK(contains(source, "constexpr int kTextX = 70;"));
+    CHECK(contains(source, "constexpr int kLineH = 40;"));
+}
+
 TEST(main_marks_all_packs_unplayable_on_no_font) {
     const std::string source = readSource("source/main.cpp");
     const std::string::size_type boot = source.find("shell.boot(");
