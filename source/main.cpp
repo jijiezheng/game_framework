@@ -22,6 +22,7 @@
 #include "platform/filesystem_provider.h"
 #include "presentation/dialogue_box.h"
 #include "presentation/platform_bindings.h"
+#include "presentation/system_menu.h"
 #include "shell/pack_index.h"
 #include "shell/shell.h"
 #include "shellview.h"
@@ -288,6 +289,19 @@ void recordSystemAction(const std::string &action, void *context) {
     *static_cast<std::string *>(context) = action;
 }
 
+// 系统菜单读档页的槽位状态：ctx 指向本包 SaveBackend，生命周期覆盖一次 runGame。
+std::string system_menu_status(int slot, void *ctx) {
+    if (ctx == nullptr || slot < 0) {
+        return std::string();
+    }
+    SaveBackend *backend = static_cast<SaveBackend *>(ctx);
+    bool occupied = false;
+    if (backend->Exists("slot_" + std::to_string(slot), occupied) != Status::Ok) {
+        return std::string();
+    }
+    return occupied ? "已保存" : "空";
+}
+
 void stopBgm(platform::PlatformBackend &backend) {
     platform::AudioSink *audio = backend.audio();
     if (audio != nullptr) {
@@ -325,7 +339,10 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
     AssetResolveContext resolve_ctx(pack, pack.root);
     AudioCallbackContext audio_ctx = {&backend, &pack, &resolve_ctx};
     Graph graph;
-    const shell::ShellSettings settings = shell::detail::LoadSettings(settings_backend);
+    shell::ShellSettings settings = shell::detail::LoadSettings(settings_backend);
+    // reading_settings 只在构造时喂给 VnView：游戏内 set:* 由 VnView 自己的
+    // mPace.configure() 即时生效，宿主无需重建本对象；下一次 runGame（如 load:N）
+    // 会从已持久化的 settings 重新构造。宿主侧仍同步 settings / shell / 音量 / 存储。
     const presentation::ReadingSettings reading_settings(settings.text_speed,
                                                           settings.auto_advance);
     // 包级对话框配置：老包未声明时 BuildDialogueBoxLayout 返回禁用布局，
@@ -340,6 +357,10 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
                 reading_settings, playVoiceCallback, &audio_ctx,
                 stopSeCallback, &audio_ctx, dialogue_box, nameplate);
     view.setSystemAction(&recordSystemAction, &system_action);
+    view.setSystemMenu(pack.manifest.system_menu);
+    view.setMenuSettings(settings.text_speed, settings.bgm_volume,
+                         settings.se_volume, settings.auto_advance);
+    view.setSlotStatus(&system_menu_status, &game_backend);
     platform::AudioSink *audio = backend.audio();
     if (audio != nullptr) {
         audio->setVolumes(settings.bgm_volume, settings.se_volume);
@@ -461,6 +482,44 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
             // 系统动作不回 core。save:N 在当前会话内落盘后继续；load:N / quit 退出循环
             // 交宿主分派（load:N 需按槽重启会话，quit 结束应用）。
             if (!system_action.empty()) {
+                // 系统菜单设置动作先于 save / load / quit 分派：四个前缀与
+                // presentation::IsSettingsAction 的字段白名单一致。格式不合法时也
+                // 清掉动作继续游戏，避免被误当成 load / quit 结束会话。
+                const std::string speed_prefix("set:text_speed:");
+                const std::string bgm_prefix("set:bgm_volume:");
+                const std::string se_prefix("set:se_volume:");
+                const std::string auto_prefix("set:auto:");
+                const bool is_set_action =
+                    system_action.compare(0, speed_prefix.size(), speed_prefix) == 0 ||
+                    system_action.compare(0, bgm_prefix.size(), bgm_prefix) == 0 ||
+                    system_action.compare(0, se_prefix.size(), se_prefix) == 0 ||
+                    system_action.compare(0, auto_prefix.size(), auto_prefix) == 0;
+                if (is_set_action) {
+                    presentation::SettingsMutation mutation(
+                        settings.text_speed, settings.bgm_volume, settings.se_volume,
+                        settings.auto_advance ? 1 : 0);
+                    if (presentation::ApplySettingsAction(system_action, mutation)) {
+                        settings.text_speed = mutation.text_speed;
+                        settings.bgm_volume = mutation.bgm_volume;
+                        settings.se_volume = mutation.se_volume;
+                        settings.auto_advance = mutation.auto_value != 0;
+                        // VnView 已通过 mPace.configure() 即时生效；宿主只同步
+                        // Shell 镜像、全局音量与设置持久化。
+                        shell.setSettings(settings);
+                        if (audio != nullptr) {
+                            audio->setVolumes(settings.bgm_volume, settings.se_volume);
+                        }
+                        settings_backend.Save("settings",
+                                              shell::detail::DumpSettings(settings));
+                    }
+                    system_action.clear();
+                    if (view.isFinished()) {
+                        break;
+                    }
+                    view.render();
+                    backend.present();
+                    continue;
+                }
                 const int save_slot = slotFromAction(system_action, "save:");
                 if (save_slot >= 0) {
                     const Status save_status = CommitSlotSave(

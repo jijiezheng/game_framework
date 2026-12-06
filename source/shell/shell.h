@@ -245,6 +245,13 @@ class Shell {
         }
     }
 
+    // 游戏内系统菜单改设置后回写 Shell 镜像，并让标题设置页立即显示新值。
+    // VnView 是自己的菜单设置镜像，宿主不通过这里反写 VnView。
+    void setSettings(const ShellSettings &s) {
+        view_.settings = s;
+        RefreshSettingsItems();
+    }
+
     // 启动声明为 game 时由平台取走一次性 StartGame 动作；取走后标志清空
     ShellAction consumePendingStart() {
         ShellAction action;

@@ -621,3 +621,21 @@ TEST(vnview_menu_render_shows_slot_status) {
         "void VnView::renderSystemMenu()");
     CHECK(contains(body, "mSlotStatus"));
 }
+
+TEST(main_wires_system_menu) {
+    const std::string src = readSource("source/main.cpp");
+    CHECK(contains(src, "view.setSystemMenu(pack.manifest.system_menu)"));
+    CHECK(contains(src, "view.setMenuSettings("));
+    CHECK(contains(src, "view.setSlotStatus("));
+    CHECK(contains(src, "system_menu_status"));  // slot status callback symbol
+}
+
+TEST(main_handles_set_actions_and_preserves_save_load) {
+    const std::string src = readSource("source/main.cpp");
+    CHECK(contains(src, "\"set:text_speed:\""));
+    CHECK(contains(src, "\"set:bgm_volume:\""));
+    CHECK(contains(src, "\"set:se_volume:\""));
+    CHECK(contains(src, "\"set:auto:\""));
+    CHECK(contains(src, "slotFromAction(system_action, \"save:\")"));
+    CHECK(contains(src, "slotFromAction(system_action, \"load:\")"));
+}

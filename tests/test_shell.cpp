@@ -51,6 +51,12 @@ class MemorySaveBackend : public SaveBackend {
     std::map<std::string, std::string> store_;
 };
 
+std::string readShellHeaderSource(const char *path) {
+    std::ifstream file(path);
+    return std::string((std::istreambuf_iterator<char>(file)),
+                       std::istreambuf_iterator<char>());
+}
+
 shell::PackDescriptor MakePack(const std::string &root, const std::string &title) {
     shell::PackDescriptor pack;
     pack.root = root;
@@ -588,6 +594,22 @@ TEST(shell_confirm_on_playable_pack_still_works) {
     CHECK(start.kind == shell::ShellActionKind::StartGame);
     CHECK(start.pack_root == "packs/beta");
     CHECK(ui.view().mode == shell::ShellMode::Game);
+}
+
+TEST(shell_set_settings_refreshes_title_rows) {
+    const std::string src = readShellHeaderSource("source/shell/shell.h");
+    const std::string signature = "void setSettings(const ShellSettings &s)";
+    const std::string::size_type begin = src.find(signature);
+    const std::string::size_type end = src.find("const ShellView &view() const", begin);
+    CHECK(begin != std::string::npos);
+    CHECK(end != std::string::npos);
+    if (begin == std::string::npos || end == std::string::npos) {
+        return;
+    }
+    const std::string body = src.substr(begin, end - begin);
+    CHECK(body.find("view_.settings = s;") != std::string::npos);
+    CHECK(body.find("RefreshSettingsItems();") != std::string::npos);
+    CHECK(body.find("view_.settings = s;") < body.find("RefreshSettingsItems();"));
 }
 
 TEST(shell_platform_slimmed_modes_and_actions) {
