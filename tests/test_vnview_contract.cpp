@@ -279,6 +279,41 @@ TEST(main_wires_validate_graph_at_game_entry) {
     CHECK(validate_graph < view_load);
 }
 
+TEST(vnview_character_render_uses_layout_pure_logic) {
+    // 分层立绘渲染必须消费 character_layout.h 的纯逻辑：
+    // 按 z/slot 排序、逐层解析 assetId、按 Rect 绘制，旧路径仍保留居中底对齐。
+    const std::string header = readSource("source/vnview.h");
+    const std::string source = readSource("source/vnview.cpp");
+    CHECK(contains(header, "#include \"presentation/character_layout.h\""));
+    CHECK(contains(source, "presentation::characterLess"));
+    CHECK(contains(source, "presentation::layerRect"));
+    CHECK(contains(source, "std::stable_sort"));
+
+    const std::string::size_type fn = source.find("void VnView::renderCharacters()");
+    CHECK(fn != std::string::npos);
+    const std::string body = source.substr(fn);
+    // 层级 assetId 优先，旧路径用 appearanceId/actorId。
+    CHECK(body.find("layer.asset_id") != std::string::npos);
+    CHECK(body.find("transform_present") != std::string::npos);
+    CHECK(body.find("SDL_QueryTexture") != std::string::npos);
+    // dimmed 沿用 alpha mod 128 并恢复。
+    CHECK(body.find("SDL_SetTextureAlphaMod(tex, 128)") != std::string::npos);
+    CHECK(body.find("SDL_SetTextureAlphaMod(tex, 255)") != std::string::npos);
+    // 仅新增纯函数调用，不新增成员状态。
+    CHECK(!contains(header, "mCharacterLayout"));
+}
+
+TEST(vnview_character_render_legacy_path_preserved) {
+    // 无 layers 且无 transform 时必须走旧路径：appearanceId 优先、居中底对齐。
+    const presentation::ContentView v = presentation::parseContent(
+        R"({"scene":{"characters":[{"slot":"1","actorId":"A",)"
+        R"("appearanceId":"app"}]}})");
+    const presentation::CharacterSpec &c = v.scene.characters[0];
+    CHECK(!c.transform_present);
+    CHECK(c.layers.empty());
+    CHECK(c.appearance_id == "app");
+}
+
 TEST(main_marks_all_packs_unplayable_on_no_font) {
     const std::string source = readSource("source/main.cpp");
     const std::string::size_type boot = source.find("shell.boot(");

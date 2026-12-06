@@ -508,37 +508,91 @@ void VnView::renderCharacters() {
     if (specs.empty()) {
         return;
     }
-    // 按 slot 字典序遍历，保证多个立绘的绘制顺序稳定
-    std::map<std::string, presentation::CharacterSpec> by_slot;
-    for (std::size_t i = 0; i < specs.size(); ++i) {
-        by_slot[specs[i].slot] = specs[i];
+    // 按 (z, slot) 排序保证确定性；快照本身已按 slot 去重，无需再做 map 去重。
+    std::vector<presentation::CharacterSpec> ordered(specs);
+    std::stable_sort(ordered.begin(), ordered.end(), presentation::characterLess);
+
+    for (std::size_t ci = 0; ci < ordered.size(); ++ci) {
+        const presentation::CharacterSpec &spec = ordered[ci];
+        const bool layered = !spec.layers.empty() || spec.transform_present;
+        if (!layered) {
+            // 旧路径：appearanceId 优先，等比缩放到 720 高、水平居中、底部对齐。
+            const std::string &asset_id = spec.appearance_id.empty()
+                                              ? spec.actor_id
+                                              : spec.appearance_id;
+            SDL_Texture *tex = textureForAsset(asset_id, "character");
+            if (tex == nullptr) {
+                continue;
+            }
+            int w = 0;
+            int h = 0;
+            if (SDL_QueryTexture(tex, nullptr, nullptr, &w, &h) < 0 || h <= 0) {
+                continue;
+            }
+            const int dst_h = kScreenH;
+            const int dst_w =
+                static_cast<int>((static_cast<long long>(w) * kScreenH) / h);
+            SDL_Rect dst = {(kScreenW - dst_w) / 2, kScreenH - dst_h, dst_w, dst_h};
+            if (spec.dimmed) {
+                SDL_SetTextureAlphaMod(tex, 128);
+            }
+            SDL_RenderCopyEx(mRen, tex, nullptr, &dst, 0, nullptr, SDL_FLIP_NONE);
+            if (spec.dimmed) {
+                SDL_SetTextureAlphaMod(tex, 255);
+            }
+            continue;
+        }
+
+        // 新路径：逐层绘制，数组顺序即层序（后者覆盖前者）。
+        if (spec.layers.empty()) {
+            // 仅角色级变换、无 layers：合成一个虚拟层，assetId 沿用旧优先级。
+            const std::string asset_id = spec.appearance_id.empty()
+                                             ? spec.actor_id
+                                             : spec.appearance_id;
+            drawCharacterLayer(asset_id, spec.x, spec.y, spec.scale, spec.anchor,
+                               spec.dimmed);
+        } else {
+            for (std::size_t li = 0; li < spec.layers.size(); ++li) {
+                const presentation::CharacterLayerSpec &layer = spec.layers[li];
+                if (layer.asset_id.empty()) {
+                    continue;
+                }
+                const double x = layer.transform_present ? layer.x : spec.x;
+                const double y = layer.transform_present ? layer.y : spec.y;
+                const double scale =
+                    layer.transform_present ? layer.scale : spec.scale;
+                const presentation::Anchor anchor =
+                    layer.transform_present ? layer.anchor : spec.anchor;
+                drawCharacterLayer(layer.asset_id, x, y, scale, anchor, spec.dimmed);
+            }
+        }
     }
-    for (std::map<std::string, presentation::CharacterSpec>::const_iterator it =
-             by_slot.begin(); it != by_slot.end(); ++it) {
-        const presentation::CharacterSpec &spec = it->second;
-        const std::string &asset_id = spec.appearance_id.empty()
-                                          ? spec.actor_id
-                                          : spec.appearance_id;
-        SDL_Texture *tex = textureForAsset(asset_id, "character");
-        if (tex == nullptr) {
-            continue;
-        }
-        int w = 0;
-        int h = 0;
-        if (SDL_QueryTexture(tex, nullptr, nullptr, &w, &h) < 0 || h <= 0) {
-            continue;
-        }
-        // 高度 720 等比缩放；水平居中、底部对齐
-        const int dst_h = kScreenH;
-        const int dst_w = static_cast<int>((static_cast<long long>(w) * kScreenH) / h);
-        SDL_Rect dst = {(kScreenW - dst_w) / 2, kScreenH - dst_h, dst_w, dst_h};
-        if (spec.dimmed) {
-            SDL_SetTextureAlphaMod(tex, 128);
-        }
-        SDL_RenderCopyEx(mRen, tex, nullptr, &dst, 0, nullptr, SDL_FLIP_NONE);
-        if (spec.dimmed) {
-            SDL_SetTextureAlphaMod(tex, 255);
-        }
+}
+
+void VnView::drawCharacterLayer(const std::string &asset_id, double x, double y,
+                                double scale, presentation::Anchor anchor,
+                                bool dimmed) {
+    SDL_Texture *tex = textureForAsset(asset_id, "character");
+    if (tex == nullptr) {
+        return;
+    }
+    int w = 0;
+    int h = 0;
+    if (SDL_QueryTexture(tex, nullptr, nullptr, &w, &h) < 0 || h <= 0) {
+        return;
+    }
+    const presentation::Rect rect =
+        presentation::layerRect(w, h, x, y, scale, anchor, kScreenW, kScreenH);
+    if (rect.w <= 0 || rect.h <= 0) {
+        return;
+    }
+    const SDL_Rect dst = {rect.x, rect.y, rect.w, rect.h};
+    if (dimmed) {
+        SDL_SetTextureAlphaMod(tex, 128);
+    }
+    SDL_RenderCopyEx(mRen, tex, nullptr, &dst, 0, nullptr, SDL_FLIP_NONE);
+    if (dimmed) {
+        SDL_SetTextureAlphaMod(tex, 255);
     }
 }
 

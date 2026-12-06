@@ -7,7 +7,7 @@
 > 实现细节见 `docs/superpowers/specs/2026-12-03-galgame-framework-design.md`，
 > 框架使用方式见 `docs/galgame-authoring-guide.md`。
 >
-> 最后核对：2026-12-05；§5.3 的运行时校验依据 `source/gamepack/pack_validation.*` 与运行时接线的实际实现，其余依据 `source/core/`。
+> 最后核对：2026-12-06；§3.5 依据 `source/presentation/character_layout.h` / `content.h` / `vnview.cpp` 的实际实现，§5.3 的运行时校验依据 `source/gamepack/pack_validation.*` 与运行时接线的实际实现，其余依据 `source/core/`。
 
 ---
 
@@ -131,7 +131,21 @@ line, jp, zh, off, source_offs
 
 核心侧对应的不变量：`NeedAdvance` / `NeedChoice` / `Ended` / `Error` 四种 `StepResult::Kind` 不变（timed 复用 `NeedAdvance`，靠 `StepResult.node_kind` 区分）；校验器不因上述字段新增错误码，也不检查 `content` 内部结构。
 
-### 3.5 禁止事项
+### 3.5 立绘分层定位的解析契约（表现层版本约定，非核心契约）
+
+`content.scene.characters[]` 的以下字段同为表现层约定。核心继续把 `content` 原样不透明透传，字段缺漏 / 类型不符按「未声明 / 缺省」处理，不 Fatal、**不提升 `format_version`（仍为 `1`）**、存档字段不变。
+
+| 字段 | 解析与缺省 / 容错 | 运行时语义 |
+| --- | --- | --- |
+| `scene.characters[].x` / `y` | 可选数字，先判有限再钳到 `0..1`；非数字 / 非有限 → 未声明（回退 `0.5` / `1.0`） | 归一化屏幕位置：锚点落在 `(x*屏宽, y*屏高)`；允许负目标坐标（角色可超出屏幕） |
+| `scene.characters[].scale` | 可选数字，有限且 `>0` 才生效，钳到 `[0.01,100]`；非法 → `1.0` | 相对纹理**原始像素**的倍数（非目标高度），保证大小脸层不被 body 高放大 |
+| `scene.characters[].anchor` | 可选字符串，严格小写九值：`topleft/top/topright/left/center/right/bottomleft/bottom/bottomright`；未知 / 大小写不符 → 未声明（回退 `bottom`） | 纹理上哪个点对齐到 `(x,y)` |
+| `scene.characters[].z` | 可选整数，先 64 位读取再窄化到 `int`；非法 / 溢出 → `0`，可为负 | 跨角色绘制顺序，小者先画；同 z 按 `slot` 字典序 |
+| `scene.characters[].layers[]` | 可选数组，非数组忽略、非对象元素跳过；每层 `assetId` + 可选 `x/y/scale/anchor`，四项须**整组声明**才生效，否则整组继承角色级 | 层内按数组顺序绘制（后者覆盖前者）；无 layers 且无角色级变换 → 旧路径（等比 720 高、居中底对齐），画面与既有包一致 |
+
+几何换算位于平台无关纯逻辑（`source/presentation/character_layout.h`）：`dst = round((x,y)*屏幕尺寸 − anchor分数*round(纹理尺寸*scale))`；`long long` 中间量防溢出，非法输入返回 0 矩形并跳过绘制。像素正确性由 Switch 真机验收。
+
+### 3.6 禁止事项
 
 - 核心模块里出现任何具体字段名（`lines`、`zh`、`role` 等）。
 - 校验器因为游戏多了字段而报错。
