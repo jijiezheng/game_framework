@@ -46,7 +46,7 @@
 | `framework_min` | string | 否 | 运行本游戏所需的最低框架版本，如 `"3.1.0"` |
 | `assets` | object | 否 | `assetId` → 相对游戏包根目录的资源路径；未声明时框架不解析资源路径 |
 | `credits` | array | 否 | 制作人员列表，数组顺序保留；每项为含 `role`/`name` 字符串字段的对象，非对象或缺字段的条目忽略；未声明时为空 |
-| `dialogue_box` | object | 否 | 全局对话框布局（**包级展示配置，不属于 `content`**）：含 `rect` / `color` / `opacity` / `text_rect` / `line_height` / `choice_lines` 六字段，矩形为 0..1 归一化坐标（相对 1280×720）。`rect` 或 `text_rect` 缺失 / 非法 → 整项按未声明处理，回退旧顶部布局。语义追加，`format_version` 保持 `1`。详见 §2.3 |
+| `dialogue_box` | object | 否 | 全局对话框布局（**包级展示配置，不属于 `content`**）：含 `rect` / `color` / `opacity` / `text_rect` / `line_height` / `choice_lines` 六字段，矩形为 0..1 归一化坐标（相对 1280×720）。`rect` 缺失 / 非法，或 `text_rect` **声明后**非法 → 整项按未声明处理、回退旧顶部布局；`text_rect` 缺失则由 `rect` 内缩推导。语义追加，`format_version` 保持 `1`。详见 §2.3 |
 
 示例：
 
