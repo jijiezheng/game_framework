@@ -118,11 +118,11 @@ line, jp, zh, off, source_offs
 
 ### 3.4 启动链演出字段的解析契约（表现层版本约定，非核心契约）
 
-以下字段均为 `content` 内的**表现层**约定。核心不解析、不校验，`content` 继续原样不透明透传；缺字段或类型不符按"未声明 / 缺省"处理，不 Fatal，也**不提升 `format_version`（仍为 `1`）**，存档字段不变。宿主测试只覆盖解析与状态决策，像素与听感由 Switch 真机验收。
+除节点 `kind: "timed"` 外，以下字段均为 `content` 内的**表现层**约定。`kind` 是核心字段：由加载器 (`graph.cpp:86-89` 白名单) 解析并参与节点分派 (`machine.cpp` 的 `VisitCurrentNode`/`ResumeSuspended`)，其扩展**不**改变 `format_version`、也不改存档字段；其余 `content` 字段核心继续原样不透明透传。缺字段或类型不符按"未声明 / 缺省"处理，不 Fatal，也**不提升 `format_version`（仍为 `1`）**，存档字段不变。宿主测试只覆盖解析与状态决策，像素与听感由 Switch 真机验收。
 
 | 字段 | 解析与缺省 / 容错 | 运行时语义 |
 | --- | --- | --- |
-| 节点 `kind: "timed"` + `dialogue.pacing.autoDelayMs` | `kind` 在核心加载白名单内（`presentation` / `timed` / `router` / `action` / `terminal`）；`autoDelayMs` 取 `dialogue.pacing` 下的数字毫秒，缺省 / 非数字 / ≤0 → 表现层按 `-1` 处理（手动推进） | 无 selectable 时挂起 `NeedAdvance` 并按原始 ms 自动逐页提交 `Advance`；有 selectable 时核心返回 `NeedChoice`，自动推进不触发（降级手动选择）；读档 / 回溯恢复后抑制自动推进，玩家读完当前页并推进到下一节点才解除 |
+| 节点 `kind: "timed"`（核心字段）+ `dialogue.pacing.autoDelayMs`（表现层字段） | `kind` 在核心加载白名单内（`presentation` / `timed` / `router` / `action` / `terminal`），由 `graph.cpp` 解析、`machine.cpp` 分派；`autoDelayMs` 取 `dialogue.pacing` 下的数字毫秒，缺省 / 非数字 / ≤0 / 非有限值 → 表现层按 `-1` 处理（手动推进） | 无 selectable 时挂起 `NeedAdvance` 并按原始 ms 自动逐页提交 `Advance`；有 selectable 时核心返回 `NeedChoice`，自动推进不触发（降级手动选择）；读档 / 回溯恢复后抑制自动推进，玩家读完当前页并推进到下一节点才解除 |
 | `scene.background.transition.color` | 可选字符串，解析成功格式 `#RRGGBB` / `rgb(r,g,b)`（分量钳到 `0..255`）；空 / 非法 / 非字符串 → 回退固定底色 `RGB(14,16,26)` | `FadeIn` 与静态背景清屏用该色；`CrossFade` 不消费该字段，仍用固定底色 |
 | `scene.screenEffects[]` | 数组元素须为对象，逐项解析 `type` / `color` / `durationMs` / `timing`；未知 `type` 静默忽略并节流日志，非法 / 空 `color` 回退白 `#FFFFFF`，`durationMs` ≤0 / 非数字按一帧全亮处理 | 只认严格匹配 `"flash"`：节点进入时入队、全屏色块盖画面但不盖 HUD，alpha 随原始 ms 线性升到 255；多条串行不叠加；`timing` 不消费，只提供 `immediate` 语义，不承诺 `after_ms` / `at_char`；恢复路径不重播 |
 | `menuMap.fadeMs` | 可选整数，合法区间 `0..1000000`；负数 / 非整数 / 溢出 → `0`（立即显示） | 贴图模式下底图与 `focusAssetId` 焦点图共用同一 alpha 淡入；choice label 不随之淡入；list 回退路径不受影响；恢复路径不淡入 |

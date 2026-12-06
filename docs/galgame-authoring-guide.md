@@ -1011,13 +1011,13 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 - 延时值不在 core，而在 `content.dialogue.pacing.autoDelayMs`（正数毫秒）。用**原始毫秒**累计，与 `text_speed` 设置无关；timed 生效时不再走设置驱动的 `auto_advance` 翻页路径，避免双计时源叠加。
 - **逐页推进**：多页正文不是一页跳到下一节点。每次计时到点提交一次 `Advance`：非末页只翻到下一页并重新计时，末页才推进核心节点。
 - **有选项时降级**：若该节点存在 `selectable` 出边，核心返回 `NeedChoice`，自动推进不触发，退化为玩家手动选择（不崩溃）。`selectable` 由 guard 运行时求值，静态校验器不检查 timed 节点是否"不该有选项"，由包作者自行保证。
-- **非法值降级**：`autoDelayMs` 缺省、非数字或 ≤0 时退化为与 `presentation` 相同的手动推进语义，不 Fatal。
+- **非法值降级**：`autoDelayMs` 缺省、非数字、非有限值或 ≤0 时退化为与 `presentation` 相同的手动推进语义（走设置驱动的 `auto_advance`，若玩家开启），不 Fatal。
 - **读档 / 回溯恢复抑制**：恢复后 timed 的自动推进被抑制，玩家必须手动读完当前页并再推进到下一节点才恢复；避免读档瞬间画面自行跳走。恢复路径同时不重播闪光、不启动贴图淡入、不重发音效 / 语音。
 
 #### 13.9.2 淡入底色 `scene.background.transition.color`
 
 ```json
-"scene": { "background": { "assetId": "logo", "transition": { "type": "fadeIn", "durationMs": 500, "color": "#FFFFFF" } } }
+"scene": { "background": { "assetId": "logo", "transition": { "type": "fade", "durationMs": 500, "color": "#FFFFFF" } } }
 ```
 
 - `color` 可选字符串，支持 `#RRGGBB` 与 `rgb(r,g,b)`（分量允许空白 / 正负号，最终钳到 `0..255`）。
@@ -1033,7 +1033,7 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 
 - `screenEffects` 是节点级数组（一次性效果，换节点先清空）。本轮**只认严格匹配** `type: "flash"`；`white_flash` 等别名及未知 type 一律忽略并写节流日志，不 Fatal。
 - `color` 支持与 §13.9.2 相同的两种写法；非法 / 空值回退全强度白 `#FFFFFF`。
-- `durationMs` 是毫秒：大于 0 时色块 alpha 随经过时间从 0 线性升到 255，到时出队；≤0 / 非数字按"渲染一帧的全亮"处理。多个 flash 在同一节点内**串行**播放，不叠加。
+- `durationMs` 是毫秒整数：大于 0 时色块 alpha 随经过时间从 0 线性升到 255，到时出队；≤0 / 非整数按"渲染一帧的全亮"处理。多个 flash 在同一节点内**串行**播放，不叠加。
 - 触发语义只有 `immediate`（节点进入时装配）。`timing` 字段虽会被解析保存，但本轮**不消费**，不承诺 `after_ms` / `at_char`。
 - 绘制顺序：正文 / 选项之后、HUD 之前叠全屏色块——闪光盖住画面元素，但调试 HUD 仍可见。该节点即使没有 `scene.background` 也会闪光（装配独立于背景过渡）。
 - 恢复路径不重播闪光队列；像素表现需按 §14.3 / 真机清单 §7a 人工验收。
