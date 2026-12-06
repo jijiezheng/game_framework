@@ -357,7 +357,8 @@ bool VnView::load(const Graph &graph) {
 }
 
 void VnView::update(platform::InputMask down, float dt) {
-    // 菜单输入先于 finished() 门禁：终态也能被菜单键打开/关闭（控制器裁定）。
+    // 菜单输入先于 finished() 门禁，但 handleMenuInput 对终态早退，
+    // 故"终态被菜单键打开/关闭"的表述不成立：此处仅为顺序，不改变终态不响应菜单的事实。
     handleMenuInput(down);
     if (mMenuPage != presentation::MenuPage::Closed) {
         return;

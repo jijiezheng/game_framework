@@ -1,8 +1,8 @@
 // reading_pace.h —— 平台无关的文本速度与自动翻页节奏规则（header-only）
 //
 // 不依赖任何平台头（SDL / libnx / switch.h / assets.h），也不依赖资源加载。
-// VnView 在进入游戏时用注入的 ReadingSettings 构造 ReadingPace，游戏过程中不重新配置；
-// 设置变更在下次进入时生效。
+// VnView 在进入游戏时用注入的 ReadingSettings 构造 ReadingPace；游戏内设置变更会调用
+// configure() 即时重配（累计刻度归零），无需等到下次进入。
 #pragma once
 
 namespace presentation {
