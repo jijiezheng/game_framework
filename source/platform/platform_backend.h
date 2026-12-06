@@ -6,7 +6,9 @@ namespace platform {
 enum InputBit {
     kInputNone=0, kInputConfirm=1<<0, kInputCancel=1<<1, kInputUp=1<<2,
     kInputDown=1<<3, kInputLeft=1<<4, kInputRight=1<<5, kInputPlus=1<<6,
-    kInputSave=1<<7
+    kInputSave=1<<7,
+    // 系统菜单与存档共用同一 bit；显式初始化保证枚举值不变。
+    kInputMenu=1<<7
 };
 typedef unsigned InputMask;
 class AudioSink {

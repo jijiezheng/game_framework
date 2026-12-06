@@ -92,7 +92,15 @@ VnView::VnView(void *ren, void *font,
       mDialogueBox(dialogue_box),
       mNameplate(nameplate),
       mResolveAsset(resolve_asset),
-      mResolveContext(resolve_context) {
+      mResolveContext(resolve_context),
+      mMenuPage(presentation::MenuPage::Closed),
+      mMenuCursor(0),
+      mMenuSettingsCursor(0),
+      mMenuKeyHeld(false),
+      mMenuItems(presentation::DefaultMenuItems()),
+      mMenuTitle(presentation::DefaultMenuTitle()),
+      mSlotStatus(nullptr),
+      mSlotStatusContext(nullptr) {
 }
 
 VnView::VnView(SDL_Renderer *ren, TTF_Font *font,
@@ -111,6 +119,35 @@ VnView::~VnView() {
         SDL_DestroyTexture(it->second);
     }
     mTextures.clear();
+}
+
+// manifest 只决定标题与条目；白名单过滤/空标题回退由 presentation 纯函数完成。
+void VnView::setSystemMenu(const SystemMenuManifest &manifest) {
+    mMenuItems = presentation::ResolveMenuItems(manifest);
+    mMenuTitle = manifest.title.empty() ? presentation::DefaultMenuTitle()
+                                        : manifest.title;
+    mMenuCursor = 0;
+    mMenuSettingsCursor = 0;
+}
+
+void VnView::setMenuSettings(int text_speed, int bgm_volume, int se_volume,
+                             bool auto_advance) {
+    mMenuSettings = presentation::MenuSettings(text_speed, bgm_volume, se_volume,
+                                               auto_advance);
+    // 设置即时生效：文本速度与自动推进共用 ReadingPace 的既有入口。
+    mPace.configure(presentation::ReadingSettings(mMenuSettings.text_speed,
+                                                  mMenuSettings.auto_advance));
+}
+
+void VnView::setSlotStatus(SlotStatusFn fn, void *context) {
+    mSlotStatus = fn;
+    mSlotStatusContext = context;
+}
+
+void VnView::handleMenuInput(platform::InputMask down) {
+    // Task 4: 用 platform::kInputMenu 的按压沿翻转菜单，并锁存到 mMenuKeyHeld；
+    // 当前骨架保持空实现，菜单不会自行打开。
+    (void)down;
 }
 
 // 注入后重建基线：不重置打字机进度，仅让后续绘制 / 换页用替换后的行。
@@ -172,6 +209,11 @@ bool VnView::load(const Graph &graph) {
 }
 
 void VnView::update(platform::InputMask down, float dt) {
+    // 菜单输入先于 finished() 门禁：终态也能被菜单键打开/关闭（控制器裁定）。
+    handleMenuInput(down);
+    if (mMenuPage != presentation::MenuPage::Closed) {
+        return;
+    }
     if (mStage.finished()) {
         return;
     }
@@ -435,6 +477,7 @@ void VnView::render() {
     // 闪光盖住画面元素，但调试 HUD 始终可见
     renderFlash();
     renderHud();
+    renderSystemMenu();
     if (mStage.kind() == StepResult::Kind::Ended) {
         renderEnding();
     }
@@ -872,6 +915,10 @@ void VnView::renderHud() {
     snprintf(left, sizeof(left), "%s  %zu/%zu", mStage.nodeId().c_str(),
              mStage.page() + 1, mStage.pageCount());
     drawText(mRen, mFont, left, kTextX, kHudY, dim);
+}
+
+void VnView::renderSystemMenu() {
+    // Task 5: 在 HUD 之后、结局层之前绘制覆盖层；当前骨架保持空实现。
 }
 
 void VnView::renderEnding() {

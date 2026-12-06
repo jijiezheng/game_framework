@@ -548,3 +548,27 @@ TEST(main_loads_font_with_manifest_font_size) {
     CHECK(contains(source, ".manifest.font_size"));
     CHECK(contains(source, "backend.loadFont(font_path, font_size)"));
 }
+
+TEST(vnview_system_menu_input_uses_edge_detection) {
+    const std::string src = readSource("source/vnview.cpp");
+    CHECK(contains(src, "kInputMenu"));
+    CHECK(contains(src, "mMenuKeyHeld"));
+}
+TEST(vnview_system_menu_gates_game_update_when_open) {
+    const std::string src = readSource("source/vnview.cpp");
+    const std::string upd = memberBody(src, "void VnView::update(platform::InputMask down, float dt)");
+    // Task 3 skeleton only: menu-open gate exists in update; clearing is Task 4.
+    CHECK(contains(upd, "mMenuPage != presentation::MenuPage::Closed"));
+    CHECK(contains(upd, "handleMenuInput(down)"));
+}
+TEST(vnview_system_menu_render_hook_in_render) {
+    const std::string src = readSource("source/vnview.cpp");
+    const std::string body = memberBody(src, "void VnView::render()");
+    CHECK(contains(body, "renderSystemMenu()"));
+}
+TEST(vnview_system_menu_setters_declared) {
+    const std::string src = readSource("source/vnview.h");
+    CHECK(contains(src, "void setSystemMenu("));
+    CHECK(contains(src, "void setMenuSettings("));
+    CHECK(contains(src, "void setSlotStatus("));
+}

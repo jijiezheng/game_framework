@@ -26,13 +26,20 @@
 #include "presentation/reading_pace.h"
 #include "presentation/screen_flash.h"
 #include "presentation/stage.h"
+#include "presentation/system_menu.h"
 #include "presentation/typewriter.h"
 
 // 把 assetId 解析成可直接喂给 loadTexture 的完整路径；未找到时返回空串
 typedef std::string (*ResolveAssetPathFn)(const std::string &asset_id, void *context);
 
+// 系统菜单当前页；使用 Task 2 的 presentation 枚举，保持与纯函数同名。
+typedef presentation::MenuPage MenuPage;
+
 // 选项声明的系统动作只上报宿主，不回写 core（白名单由 presentation 纯函数判定）
 typedef void (*SystemActionFn)(const std::string &action, void *context);
+
+// 存档槽状态文案查询：宿主从实际存档数据生成显示串，context 生命周期覆盖 VnView。
+typedef std::string (*SlotStatusFn)(int slot, void *context);
 
 class VnView {
 public:
@@ -79,6 +86,13 @@ public:
         mSystemAction = fn;
         mSystemActionContext = context;
     }
+
+    // 系统菜单：manifest 只提供标题与条目，状态保留在 VnView 内部。
+    void setSystemMenu(const SystemMenuManifest &manifest);
+    void setMenuSettings(int text_speed, int bgm_volume, int se_volume,
+                         bool auto_advance);
+    void setSlotStatus(SlotStatusFn fn, void *context);
+    MenuPage systemMenuPage() const { return mMenuPage; }
 
     // 注入占位符 → 平台数据值的映射并立即重建显示行基线。
     // 宿主在 load / onAfterRestore 之后调用；替换后的显示行同时供打字机配置与
@@ -150,6 +164,17 @@ private:
     // timed 非法 delay 日志每节点只打一次；换节点 / 重载会话自动重置
     presentation::TimedDelayDiagnosticState mTimedDelayDiag;
 
+    // 系统菜单覆盖层状态：Closed 时所有游戏输入与绘制路径保持原样。
+    presentation::MenuPage mMenuPage;
+    std::size_t mMenuCursor;
+    std::size_t mMenuSettingsCursor;
+    bool mMenuKeyHeld;
+    presentation::MenuSettings mMenuSettings;
+    std::vector<SystemMenuItem> mMenuItems;
+    std::string mMenuTitle;
+    SlotStatusFn mSlotStatus;
+    void *mSlotStatusContext;
+
     // 页内 revealed 换算成 Stage/VisiblePrefix 使用的全局 UTF-8 字符序号
     // 平台数据替换后的显示行；与打字机配置、正文绘制共用同一份基线
     const std::vector<std::string> &boundDisplayLines() const { return mBoundLines; }
@@ -184,6 +209,10 @@ private:
     // 闪光盖住画面元素，但必须在 HUD 之前绘制
     void renderFlash();
     void renderHud();
+    // 系统菜单覆盖层：Task 3 只留空实现，Task 5 填充绘制。
+    void renderSystemMenu();
+    // 系统菜单输入：Task 3 只留空实现，Task 4 填充开合/光标/设置动作。
+    void handleMenuInput(platform::InputMask down);
     void renderEnding();
     void renderError();
 };
