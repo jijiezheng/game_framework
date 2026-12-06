@@ -122,7 +122,7 @@
 
 ---
 
-## 7b. 全局对话框布局（`manifest.dialogue_box`，本轮新增）
+## 7b. 全局对话框布局（`manifest.dialogue_box`，本轮扩展）
 
 > 验证包级 `dialogue_box` 的框体与正文落点，以及可选子对象 `nameplate` 的说话人名牌。这是**纯视觉验收**：host 单测只覆盖 manifest 解析与归一化几何换算，框体 / 名牌是否真的位于预期位置、颜色与无正文节点的表现必须在真机确认。
 > 配置写在 `sd:/game_dev/packs/<包>/manifest.json` 根（不是 `content`），整包一套、无逐节点覆盖；`format_version` 仍为 `1`。原作坐标示例见 `docs/galgame-authoring-guide.md` §4.5 / `docs/framework-game-contract.md` §2.3；名牌示例见 `docs/galgame-authoring-guide.md` §4.6（**占位坐标，非原作实测值**，需真机调参）。
@@ -204,7 +204,7 @@ python F:/tmp/build_sd_gamepack.py     # 生成 F:/ai/game_dev/gamepack_sd/game_
 
 ## 附 C：host 已验证范围（无需真机重复）
 
-以下逻辑由 host **438/438** 单测保证，真机只需确认"实际画面/听感/手感"：
+以下逻辑由 host **457/457** 单测保证，真机只需确认"实际画面/听感/手感"：
 
 - 存档往返与恢复顺序：`CommitSlotSave → attach → LoadSlotSave → StepUntilSuspendOrEnd → onAfterRestore`；
 - 读档恢复静默：SE / 语音 / BGM 回调全程不重播；
