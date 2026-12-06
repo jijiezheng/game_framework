@@ -1,0 +1,154 @@
+// test_system_menu.cpp —— 系统菜单纯函数的 host 单测
+//
+// 本文件由 test_main.cpp 直接 #include，不加入 tests/CMakeLists.txt 的源文件列表。
+#include "test_harness.h"
+
+#include <string>
+#include <vector>
+
+#include "manifest/manifest.h"
+#include "presentation/system_menu.h"
+
+namespace {
+
+using presentation::ApplySettingsAction;
+using presentation::DefaultMenuItems;
+using presentation::DefaultMenuTitle;
+using presentation::IsMenuAction;
+using presentation::IsSettingsAction;
+using presentation::MenuPage;
+using presentation::MenuSettings;
+using presentation::ResolveMenuItems;
+using presentation::SettingsMutation;
+
+} // namespace
+
+TEST(system_menu_action_whitelist) {
+    CHECK(IsMenuAction("menu:save"));
+    CHECK(IsMenuAction("menu:load"));
+    CHECK(IsMenuAction("menu:auto"));
+    CHECK(IsMenuAction("menu:settings"));
+
+    CHECK(!IsMenuAction(""));
+    CHECK(!IsMenuAction("menu:quit"));
+    CHECK(!IsMenuAction("menu:save:0"));
+    CHECK(!IsMenuAction("save:0"));
+    CHECK(!IsMenuAction("MENU:SAVE"));
+}
+
+TEST(system_menu_default_items_four) {
+    CHECK(DefaultMenuTitle() == "系统菜单");
+
+    const std::vector<SystemMenuItem> items = DefaultMenuItems();
+    CHECK(items.size() == 4);
+    if (items.size() == 4) {
+        CHECK(items[0].label == "存档");
+        CHECK(items[0].action == "menu:save");
+        CHECK(items[1].label == "读档");
+        CHECK(items[1].action == "menu:load");
+        CHECK(items[2].label == "自动推进");
+        CHECK(items[2].action == "menu:auto");
+        CHECK(items[3].label == "设置");
+        CHECK(items[3].action == "menu:settings");
+    }
+
+    const MenuSettings settings;
+    CHECK(settings.text_speed == 1);
+    CHECK(settings.bgm_volume == 80);
+    CHECK(settings.se_volume == 80);
+    CHECK(!settings.auto_advance);
+
+    int page = static_cast<int>(MenuPage::Closed);
+    CHECK(page == 0);
+    page = static_cast<int>(MenuPage::Main);
+    CHECK(page == 1);
+    page = static_cast<int>(MenuPage::Save);
+    CHECK(page == 2);
+    page = static_cast<int>(MenuPage::Load);
+    CHECK(page == 3);
+    page = static_cast<int>(MenuPage::Settings);
+    CHECK(page == 4);
+}
+
+TEST(system_menu_resolve_filters_unknown) {
+    SystemMenuManifest absent;
+    CHECK(ResolveMenuItems(absent).size() == 4);
+
+    SystemMenuManifest manifest;
+    manifest.present = true;
+    manifest.items.push_back(SystemMenuItem{"存档2", "menu:save"});
+    manifest.items.push_back(SystemMenuItem{"未知", "menu:quit"});
+    manifest.items.push_back(SystemMenuItem{"", "menu:load"});
+    manifest.items.push_back(SystemMenuItem{"", "menu:auto"});
+    manifest.items.push_back(SystemMenuItem{"设置2", "menu:settings"});
+
+    const std::vector<SystemMenuItem> items = ResolveMenuItems(manifest);
+    CHECK(items.size() == 4);
+    if (items.size() == 4) {
+        CHECK(items[0].label == "存档2");
+        CHECK(items[0].action == "menu:save");
+        CHECK(items[1].label == "读档");
+        CHECK(items[1].action == "menu:load");
+        CHECK(items[2].label == "自动推进");
+        CHECK(items[2].action == "menu:auto");
+        CHECK(items[3].label == "设置2");
+        CHECK(items[3].action == "menu:settings");
+    }
+
+    SystemMenuManifest all_unknown;
+    all_unknown.present = true;
+    all_unknown.items.push_back(SystemMenuItem{"未知", "quit"});
+    CHECK(ResolveMenuItems(all_unknown).size() == 4);
+}
+
+TEST(system_menu_settings_action_clamps) {
+    CHECK(IsSettingsAction("set:text_speed:2"));
+    CHECK(IsSettingsAction("set:bgm_volume:0"));
+    CHECK(IsSettingsAction("set:se_volume:100"));
+    CHECK(IsSettingsAction("set:auto:1"));
+    CHECK(IsSettingsAction("set:text_speed:9")); // 越界仍是合法动作，由 Apply 夹住
+    CHECK(!IsSettingsAction(""));
+    CHECK(!IsSettingsAction("set:auto"));
+    CHECK(!IsSettingsAction("set:auto:"));
+    CHECK(!IsSettingsAction("set:unknown:1"));
+    CHECK(!IsSettingsAction("set:auto:abc"));
+    CHECK(!IsSettingsAction("set:auto:1:2"));
+    CHECK(!IsSettingsAction("text_speed:2"));
+    CHECK(!IsSettingsAction("set::1"));
+
+    SettingsMutation mutation;
+    CHECK(!mutation.changed);
+    CHECK(mutation.text_speed == 1);
+    CHECK(mutation.bgm_volume == 80);
+    CHECK(mutation.se_volume == 80);
+    CHECK(mutation.auto_value == 0);
+
+    CHECK(ApplySettingsAction("set:text_speed:-3", mutation));
+    CHECK(mutation.text_speed == 0);
+    CHECK(mutation.changed);
+    CHECK(ApplySettingsAction("set:text_speed:9", mutation));
+    CHECK(mutation.text_speed == 3);
+
+    CHECK(ApplySettingsAction("set:bgm_volume:150", mutation));
+    CHECK(mutation.bgm_volume == 100);
+    CHECK(ApplySettingsAction("set:bgm_volume:-1", mutation));
+    CHECK(mutation.bgm_volume == 0);
+    CHECK(ApplySettingsAction("set:se_volume:999999999999999999999", mutation));
+    CHECK(mutation.se_volume == 100);
+    CHECK(ApplySettingsAction("set:se_volume:-5", mutation));
+    CHECK(mutation.se_volume == 0);
+
+    CHECK(ApplySettingsAction("set:auto:7", mutation));
+    CHECK(mutation.auto_value == 1);
+    CHECK(ApplySettingsAction("set:auto:-1", mutation));
+    CHECK(mutation.auto_value == 0);
+
+    // 非法动作返回 false 且不改动 scratch 值
+    CHECK(!ApplySettingsAction("set:unknown:1", mutation));
+    CHECK(!ApplySettingsAction("set:auto:abc", mutation));
+    CHECK(mutation.changed);
+    CHECK(mutation.text_speed == 3);
+    CHECK(mutation.bgm_volume == 0);
+    CHECK(mutation.se_volume == 0);
+    CHECK(mutation.auto_value == 0);
+}
