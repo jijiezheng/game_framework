@@ -993,7 +993,7 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 
 ### 13.9 启动链演出能力（timed / flash / 底色 / 贴图淡入 / 停 SE）
 
-本节汇总一组**表现层**演出约定，用于表达「白闪 → LOGO → 白闪 → TITLE 停 500ms → 菜单贴图淡入 → 挂起」这类启动链。它们全部写在节点 `content` 内，核心只把 `content` 当不透明字符串透传；`format_version` 仍为 `1`，存档字段不变。这里描述的是**方向键 / 定时驱动**的演出能力：选项焦点仍由 ↑/↓ 切换、A 确认，框架没有鼠标悬停输入；`screenEffects` 不承诺 `after_ms` / `at_char` 等延迟语义。
+本节汇总一组演出约定，用于表达「白闪 → LOGO → 白闪 → TITLE 停 500ms → 菜单贴图淡入 → 挂起」这类启动链。其中 `kind: "timed"` 是**核心节点类型**（由加载器解析并参与节点分派），其余字段写在节点 `content` 内、核心只把 `content` 当不透明字符串透传；两者均不改变 `format_version`（仍为 `1`），存档字段不变。这里描述的是**方向键 / 定时驱动**的演出能力：选项焦点仍由 ↑/↓ 切换、A 确认，框架没有鼠标悬停输入；`screenEffects` 不承诺 `after_ms` / `at_char` 等延迟语义。
 
 #### 13.9.1 定时节点 `kind: "timed"` 与 `dialogue.pacing.autoDelayMs`
 

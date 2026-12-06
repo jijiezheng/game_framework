@@ -124,7 +124,7 @@ line, jp, zh, off, source_offs
 | --- | --- | --- |
 | 节点 `kind: "timed"`（核心字段）+ `dialogue.pacing.autoDelayMs`（表现层字段） | `kind` 在核心加载白名单内（`presentation` / `timed` / `router` / `action` / `terminal`），由 `graph.cpp` 解析、`machine.cpp` 分派；`autoDelayMs` 取 `dialogue.pacing` 下的数字毫秒，缺省 / 非数字 / ≤0 / 非有限值 → 表现层按 `-1` 处理（手动推进） | 无 selectable 时挂起 `NeedAdvance` 并按原始 ms 自动逐页提交 `Advance`；有 selectable 时核心返回 `NeedChoice`，自动推进不触发（降级手动选择）；读档 / 回溯恢复后抑制自动推进，玩家读完当前页并推进到下一节点才解除 |
 | `scene.background.transition.color` | 可选字符串，解析成功格式 `#RRGGBB` / `rgb(r,g,b)`（分量钳到 `0..255`）；空 / 非法 / 非字符串 → 回退固定底色 `RGB(14,16,26)` | `FadeIn` 与静态背景清屏用该色；`CrossFade` 不消费该字段，仍用固定底色 |
-| `scene.screenEffects[]` | 数组元素须为对象，逐项解析 `type` / `color` / `durationMs` / `timing`；未知 `type` 静默忽略并节流日志，非法 / 空 `color` 回退白 `#FFFFFF`，`durationMs` ≤0 / 非数字按一帧全亮处理 | 只认严格匹配 `"flash"`：节点进入时入队、全屏色块盖画面但不盖 HUD，alpha 随原始 ms 线性升到 255；多条串行不叠加；`timing` 不消费，只提供 `immediate` 语义，不承诺 `after_ms` / `at_char`；恢复路径不重播 |
+| `scene.screenEffects[]` | 数组元素须为对象，逐项解析 `type` / `color` / `durationMs` / `timing`；未知 `type` 静默忽略并节流日志，非法 / 空 `color` 回退白 `#FFFFFF`，`durationMs` ≤0 / 非数字 / 非整数按一帧全亮处理 | 只认严格匹配 `"flash"`：节点进入时入队、全屏色块盖画面但不盖 HUD，alpha 随原始 ms 线性升到 255；多条串行不叠加；`timing` 不消费，只提供 `immediate` 语义，不承诺 `after_ms` / `at_char`；恢复路径不重播 |
 | `menuMap.fadeMs` | 可选整数，合法区间 `0..1000000`；负数 / 非整数 / 溢出 → `0`（立即显示） | 贴图模式下底图与 `focusAssetId` 焦点图共用同一 alpha 淡入；choice label 不随之淡入；list 回退路径不受影响；恢复路径不淡入 |
 | `scene.stopSeOnEnter` | 可选布尔，缺省 / 非布尔 → `false` | 正常节点进入时调用一次 `AudioSink::stopAllSe()` 停所有 SE（语音保留通道不受影响），随后的本节点 SE / BGM 照常触发；读档 / 回溯恢复路径不调用 |
 

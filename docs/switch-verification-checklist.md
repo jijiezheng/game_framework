@@ -109,7 +109,7 @@
 - [ ] **7a.9** 全屏白闪：启动链中声明 `scene.screenEffects: [{ "type":"flash", "color":"#FFFFFF", "durationMs":100 }]` 的节点进入时，确认**出现全屏闪光且颜色为声明值**（改为 `#FF0000` 时应变红，非法 / 空色值为白）；闪光盖住画面元素但不盖调试 HUD；未知 `type` 不闪、不 Fatal（日志有节流提示）；无背景节点的闪光也要出现。
 - [ ] **7a.10** 定时推进：LOGO / TITLE01 用 `kind:"timed"` + `dialogue.pacing.autoDelayMs:500`，确认画面停留约 500ms 后**自动切到下一页 / 下一节点**；中途按 A 时若文字尚未全显则只全显当前页（不清零定时、不推进），再按一次 A 才立即推进并清零定时；延时缺省 / 非数字 / ≤0 时退化为设置驱动的 `auto_advance`（需玩家在设置中开启才自动翻页，否则等按键）；有可选项时退化为手动选择、不自动跳走。多页正文按页逐次自动推进，不是一页跳到下一节点。
 - [ ] **7a.11** 菜单贴图淡入：`menuMap.fadeMs` 设为正数（如 500），确认进入贴图菜单时底图从透明淡入，`focusAssetId` 焦点高亮**同步淡入**、不先于底图出现；choice label 始终立即显示；设为 0 / 缺省时立即显示，list 回退路径不受影响。
-- [ ] **7a.12** 底色可配：`scene.background.transition.color` 设 `#FFFFFF` 时，确认 `fadeIn` 从白底淡入；设 `rgb(r,g,b)` 同效；非法值回退固定底色 `RGB(14,16,26)`；`crossfade` 不消费该字段（仍为两图交叉，不出现白底闪一下）。
+- [ ] **7a.12** 底色可配：`scene.background.transition.color` 设 `#FFFFFF` 且 `transition.type` 为 `"fade"`（或 `"fadein"`）时，确认从白底淡入；设 `rgb(r,g,b)` 同效；非法值回退固定底色 `RGB(14,16,26)`；`"crossfade"` 不消费该字段（仍为两图交叉，不出现白底闪一下）。注意类型字面值只认小写 `fade` / `fadein` / `crossfade`，`fadeIn` 会被当未知类型瞬切。
 - [ ] **7a.13** 切节点停 SE：进入声明 `scene.stopSeOnEnter:true` 的 LOGO / STITLE 节点时，确认**之前播放的 SE 全部停止**，随后本节点自己的 SE / BGM 照常触发；正在播放的**语音不被打断**（channel 0 保留）。未声明该字段的节点行为不变。
 - [ ] **7a.14** 读档后 timed 不自动跳走：在一个 `timed` 节点保存后读档，确认恢复瞬间画面停住、不立即自动翻页；必须手动读完当前页并推进到下一节点后，自动定时才恢复。同时确认恢复时不重播闪光、贴图不重新淡入（全显）、SE / 语音不重播。
 
