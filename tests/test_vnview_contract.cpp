@@ -413,14 +413,12 @@ TEST(vnview_choice_panel_uses_configured_box) {
     CHECK(contains(body, "kScreenH - kChoiceBottom - panel_h"));
 }
 
-TEST(vnview_choice_panel_reserves_enabled_nameplate) {
-    // 同时配置对话框与名牌时，4 参重载必须以 mNameplate.y 为保留区顶部。
+TEST(vnview_choice_panel_ignores_independent_nameplate_rect) {
+    // 名牌即正文首行：面板只避开正文起点，不再用独立名牌框矩形做保留区。
     const std::string source = readSource("source/vnview.cpp");
     const std::string body = memberBody(source, "void VnView::renderChoices()");
     CHECK(!body.empty());
-    CHECK(contains(body, "mDialogueBox.enabled && mNameplate.enabled"));
-    CHECK(contains(body,
-                   "presentation::ChoicePanelY(mDialogueBox.text_y, panel_h, kScreenH, mNameplate.y)"));
+    CHECK(!contains(body, "mNameplate.y"));
     CHECK(contains(body,
                    "presentation::ChoicePanelY(mDialogueBox.text_y, panel_h, kScreenH)"));
 }
@@ -472,55 +470,58 @@ TEST(vnview_renders_nameplate_between_box_and_body) {
     CHECK(box < nameplate && nameplate < body);
 }
 
-TEST(vnview_nameplate_gates_on_speaker_and_kind) {
+TEST(vnview_nameplate_gates_in_shared_helper) {
+    // 名牌绘制与正文顺延必须共用同一 gate，避免"画了名牌却没顺延"的状态漂移。
     const std::string source = readSource("source/vnview.cpp");
-    // 用成对 find 限定 renderNameplate 函数体，避免命中别的函数。
-    const std::string body = memberBody(source, "void VnView::renderNameplate()");
+    const std::string helper = memberBody(source, "bool VnView::nameplateActive() const");
+    CHECK(!helper.empty());
+    CHECK(contains(helper, "mNameplate.enabled"));
+    CHECK(contains(helper, "dialogue.speaker.empty()"));
+    CHECK(contains(helper, "dialogue.text.empty()"));
+    CHECK(contains(helper, "StepResult::Kind::Error"));
+    CHECK(contains(helper, "StepResult::Kind::Ended"));
+
+    const std::string plate = memberBody(source, "void VnView::renderNameplate()");
+    const std::string body = memberBody(source, "void VnView::renderBody()");
+    CHECK(!plate.empty());
     CHECK(!body.empty());
-    CHECK(contains(body, "dialogue.speaker.empty()"));
-    CHECK(contains(body, "StepResult::Kind::Error"));
-    CHECK(contains(body, "StepResult::Kind::Ended"));
+    CHECK(contains(plate, "if (!nameplateActive())"));
+    CHECK(contains(body, "if (nameplateActive())"));
 }
 
-TEST(vnview_nameplate_gates_on_empty_dialogue_text) {
-    // 无正文节点不画名牌；gate 必须早于 renderDialogueBox 之外的 SDL 调用。
+TEST(vnview_nameplate_has_no_independent_plate) {
+    // 名牌就是正文首行：无独立色块、无独立 blend 状态，文字复用正文样式。
     const std::string source = readSource("source/vnview.cpp");
-    const std::string body = memberBody(source, "void VnView::renderNameplate()");
-    CHECK(!body.empty());
-    const std::string::size_type gate = body.find("dialogue.text.empty()");
-    const std::string::size_type sdl = body.find("SDL_GetRenderDrawBlendMode");
-    CHECK(gate != std::string::npos);
-    CHECK(sdl != std::string::npos);
-    CHECK(gate < sdl);
+    const std::string plate = memberBody(source, "void VnView::renderNameplate()");
+    CHECK(!plate.empty());
+    CHECK(!contains(plate, "SDL_RenderFillRect"));
+    CHECK(!contains(plate, "SDL_GetRenderDrawBlendMode"));
+    CHECK(contains(plate, "mDialogueBox.enabled ? mDialogueBox.text_y : kBodyTop"));
+    CHECK(contains(plate, "kBodyColor"));
 }
 
-TEST(vnview_nameplate_restores_sdl_state) {
+TEST(vnview_nameplate_draws_speaker_as_body_first_line) {
     const std::string source = readSource("source/vnview.cpp");
-    const std::string body = memberBody(source, "void VnView::renderNameplate()");
-    CHECK(!body.empty());
-    const std::string::size_type get_blend = body.find("SDL_GetRenderDrawBlendMode");
-    const std::string::size_type get_color = body.find("SDL_GetRenderDrawColor");
-    const std::string::size_type fill = body.find("SDL_RenderFillRect");
-    const std::string::size_type put_blend =
-        body.find("SDL_SetRenderDrawBlendMode(mRen, old_blend)");
-    const std::string::size_type put_color =
-        body.find("SDL_SetRenderDrawColor(mRen, old_r, old_g, old_b, old_a)");
-    CHECK(get_blend != std::string::npos);
-    CHECK(get_color != std::string::npos);
-    CHECK(fill != std::string::npos);
-    CHECK(put_blend != std::string::npos);
-    CHECK(put_color != std::string::npos);
-    CHECK(get_blend < fill && get_color < fill);
-    CHECK(fill < put_blend && fill < put_color);
-}
-
-TEST(vnview_nameplate_draws_speaker_text) {
-    const std::string source = readSource("source/vnview.cpp");
-    const std::string body = memberBody(source, "void VnView::renderNameplate()");
-    CHECK(!body.empty());
-    CHECK(contains(body,
+    const std::string plate = memberBody(source, "void VnView::renderNameplate()");
+    CHECK(!plate.empty());
+    CHECK(contains(plate,
                    "drawText(mRen, mFont, mStage.content().dialogue.speaker.c_str()"));
-    CHECK(contains(body, "mNameplate.text_x"));
+    CHECK(contains(plate, "mDialogueBox.enabled ? mDialogueBox.text_x : kTextX"));
+    CHECK(!contains(plate, "mNameplate.text_x"));
+    CHECK(!contains(plate, "mNameplate.text_color"));
+}
+
+TEST(vnview_body_shifts_one_line_when_nameplate_active) {
+    // 名牌占正文首行，正文起点在同一起点基础上下移一个行高；无名牌时逐像素不变。
+    const std::string source = readSource("source/vnview.cpp");
+    const std::string body = memberBody(source, "void VnView::renderBody()");
+    CHECK(!body.empty());
+    const std::string::size_type active = body.find("if (nameplateActive())");
+    const std::string::size_type shift = body.find("y += line_h;");
+    CHECK(active != std::string::npos);
+    CHECK(shift != std::string::npos);
+    CHECK(active < shift);
+    CHECK(contains(body, "mDialogueBox.enabled ? mDialogueBox.text_y : kBodyTop"));
 }
 
 TEST(main_wires_nameplate_layout) {

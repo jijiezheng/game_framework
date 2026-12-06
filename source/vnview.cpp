@@ -42,6 +42,9 @@ constexpr int kChoiceBottom = 24;
 // 状态栏
 constexpr int kHudY = 26;
 
+// 正文与名牌首行共用的文字颜色：名牌不再是独立色块，而是正文的第一行。
+const SDL_Color kBodyColor = {234, 238, 248, 255};
+
 // 测宽回调：与原 wrapText 一致，用 TTF_SizeUTF8 量候选整行的像素宽
 int measureText(const std::string &text, void *context) {
     TTF_Font *font = static_cast<TTF_Font *>(context);
@@ -655,44 +658,32 @@ void VnView::renderDialogueBox() {
     SDL_SetRenderDrawColor(mRen, old_r, old_g, old_b, old_a);
 }
 
-void VnView::renderNameplate() {
+bool VnView::nameplateActive() const {
     if (!mNameplate.enabled) {
-        return;
+        return false;
     }
-    // 叙述节点 / 终态节点没有说话人，或无正文：不得画悬空名牌。
-    // 所有 gate 全在 SDL 状态改动之前，与 renderDialogueBox 同规则。
+    // 叙述节点 / 终态节点没有说话人，或无正文：不得画悬空名牌，也不顺延正文。
     if (mStage.content().dialogue.speaker.empty()) {
-        return;
+        return false;
     }
     if (mStage.content().dialogue.text.empty()) {
-        return;
+        return false;
     }
     const StepResult::Kind kind = mStage.kind();
-    if (kind == StepResult::Kind::Error || kind == StepResult::Kind::Ended) {
+    return kind != StepResult::Kind::Error && kind != StepResult::Kind::Ended;
+}
+
+void VnView::renderNameplate() {
+    if (!nameplateActive()) {
         return;
     }
-    // 与 renderDialogueBox 同形：保存/恢复 blend 与 draw color，不污染后续绘制。
-    SDL_BlendMode old_blend = SDL_BLENDMODE_NONE;
-    Uint8 old_r = 255, old_g = 255, old_b = 255, old_a = 255;
-    SDL_GetRenderDrawBlendMode(mRen, &old_blend);
-    SDL_GetRenderDrawColor(mRen, &old_r, &old_g, &old_b, &old_a);
-    SDL_SetRenderDrawBlendMode(mRen, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(mRen, static_cast<Uint8>(mNameplate.color.r),
-                           static_cast<Uint8>(mNameplate.color.g),
-                           static_cast<Uint8>(mNameplate.color.b),
-                           static_cast<Uint8>(mNameplate.alpha));
-    const SDL_Rect box = {mNameplate.x, mNameplate.y, mNameplate.w, mNameplate.h};
-    SDL_RenderFillRect(mRen, &box);
-    SDL_SetRenderDrawBlendMode(mRen, old_blend);
-    SDL_SetRenderDrawColor(mRen, old_r, old_g, old_b, old_a);
-    // 说话人字符串原样绘制：不剥 【】、不归一化空格、不折行、不裁剪；
-    // 字号沿用全局 mFont，逐字显示由正文打字机负责，名牌始终整串可见。
-    const SDL_Color speaker_color = {
-        static_cast<Uint8>(mNameplate.text_color.r),
-        static_cast<Uint8>(mNameplate.text_color.g),
-        static_cast<Uint8>(mNameplate.text_color.b), 255};
+    // 名牌 = 正文首行：同字体 mFont、同颜色 kBodyColor、同正文起点；
+    // 不画独立色块，也不保存/恢复 blend 状态。说话人字符串原样绘制：
+    // 不剥 【】、不归一化空格、不折行、不裁剪；整串可见。
+    const int text_x = mDialogueBox.enabled ? mDialogueBox.text_x : kTextX;
+    const int text_y = mDialogueBox.enabled ? mDialogueBox.text_y : kBodyTop;
     drawText(mRen, mFont, mStage.content().dialogue.speaker.c_str(),
-             mNameplate.text_x, mNameplate.text_y, speaker_color);
+             text_x, text_y, kBodyColor);
 }
 
 void VnView::renderBody() {
@@ -708,6 +699,10 @@ void VnView::renderBody() {
     const int text_x = mDialogueBox.enabled ? mDialogueBox.text_x : kTextX;
     const int line_h = mDialogueBox.enabled ? mDialogueBox.line_height : kLineH;
     int y = mDialogueBox.enabled ? mDialogueBox.text_y : kBodyTop;
+    // 名牌即正文首行：有有效名牌时正文从下一行开始；无名牌时起点逐像素不变。
+    if (nameplateActive()) {
+        y += line_h;
+    }
     for (size_t i = 0; i < page_size; ++i) {
         const size_t index = start + i;
         if (index >= lines.size() || index >= visible.size()) {
@@ -806,13 +801,12 @@ void VnView::renderChoices() {
     const int n = static_cast<int>(choices.size());
     const int panel_h = n * kChoiceRowH + kChoicePadY * 2;
     // 配置对话框时选项面板移到正文上方，避免覆盖 NeedChoice 的正文；
+    // 名牌即正文首行、与正文同起点，故只需避开正文起点，无需额外保留区。
     // 未配置时保持旧的底部布局，老包逐像素不变。
     const int panel_y =
-        (mDialogueBox.enabled && mNameplate.enabled)
-            ? presentation::ChoicePanelY(mDialogueBox.text_y, panel_h, kScreenH, mNameplate.y)
-            : (mDialogueBox.enabled
-                   ? presentation::ChoicePanelY(mDialogueBox.text_y, panel_h, kScreenH)
-                   : kScreenH - kChoiceBottom - panel_h);
+        mDialogueBox.enabled
+            ? presentation::ChoicePanelY(mDialogueBox.text_y, panel_h, kScreenH)
+            : kScreenH - kChoiceBottom - panel_h;
 
     SDL_SetRenderDrawBlendMode(mRen, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(mRen, 10, 12, 24, 205);

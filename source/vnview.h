@@ -173,7 +173,11 @@ private:
                             double scale, presentation::Anchor anchor, bool dimmed);
     // 立绘之后、正文之前的纯色对话框；无正文节点不绘制
     void renderDialogueBox();
-    // 对话框之后、正文之前的说话人名牌；未配置 / 空说话人 / 终态不绘制
+    // 名牌 = 正文首行的统一 gate：名牌绘制与正文顺延必须共用，避免状态漂移。
+    // 未配置 / 空说话人 / 空正文 / 终态一律返回 false。
+    bool nameplateActive() const;
+    // 对话框之后的说话人首行；gate 与正文顺延共用 nameplateActive()。
+    // 名牌就是正文首行：同字体 / 同颜色 / 同起点，不绘制独立色块。
     void renderNameplate();
     void renderBody();
     void renderChoices();
