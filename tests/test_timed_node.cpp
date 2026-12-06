@@ -52,7 +52,11 @@ Graph MakeChain(const std::string &first_kind, bool add_selectable) {
     doc["edges"] = edges;
 
     Graph graph;
-    CHECK(LoadGraph(doc.dump(), graph) == Status::Ok);
+    const Status status = LoadGraph(doc.dump(), graph);
+    CHECK(status == Status::Ok);
+    if (status != Status::Ok) {
+        return graph;
+    }
     return graph;
 }
 
@@ -71,6 +75,20 @@ TEST(timed_node_suspends_as_need_advance_with_kind) {
     CHECK(step.kind == StepResult::Kind::NeedAdvance);
     CHECK(step.node_id == "S_TIMED");
     CHECK(step.node_kind == "timed");
+}
+
+TEST(timed_resume_suspended_keeps_kind) {
+    Graph graph = MakeTimedChain();
+    Session session;
+    session.graph = &graph;
+    const StepResult first = StepUntilSuspendOrEnd(session);
+    CHECK(first.kind == StepResult::Kind::NeedAdvance);
+
+    // 已挂起会话再推进一次走 ResumeSuspended；timed 必须与 presentation 一样被接受。
+    const StepResult resumed = StepUntilSuspendOrEnd(session);
+    CHECK(resumed.kind == StepResult::Kind::NeedAdvance);
+    CHECK(resumed.node_kind == "timed");
+    CHECK(resumed.status == Status::Ok);
 }
 
 TEST(timed_node_not_silently_skipped) {
@@ -100,9 +118,8 @@ TEST(timed_node_with_selectable_returns_need_choice) {
     }
 }
 
-TEST(make_suspend_default_node_kind_empty) {
-    // MakeSuspend 会填 node.kind；其它构造路径（默认结果 / MakeResult 结算）
-    // 必须保持 node_kind 为空，兼容旧调用。
+TEST(node_kind_only_set_on_suspend) {
+    // MakeSuspend 填 node.kind；默认结果与结算结果必须保持空，兼容旧调用。
     CHECK(StepResult().node_kind.empty());
 
     Graph graph = MakeChain("presentation", false);

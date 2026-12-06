@@ -21,6 +21,7 @@ namespace presentation {
 struct TransitionSpec {
     std::string type;
     int duration_ms = 0;
+    std::string color;  // 空串表示沿用固定清屏底色
     bool present = false;
 };
 
@@ -51,6 +52,7 @@ struct SceneView {
     bool cg_present = false;
     std::vector<CharacterSpec> characters;
     std::vector<ScreenEffectSpec> screen_effects;
+    bool stop_se_on_enter = false;  // 缺省兼容：进入节点不停 SE
 };
 
 struct BgmSpec {
@@ -149,6 +151,7 @@ struct MenuMapView {
     std::vector<MenuMapItemView> items;
     // 贴图模式下是否叠加绘制 core 的 choice label。底图自带按钮文字时设 false。
     bool show_choice_labels = true;
+    int fade_ms = 0;  // 贴图淡入时长；0 表示立即显示
     bool present = false;
 };
 
@@ -236,6 +239,7 @@ inline TransitionSpec parseTransition(const json &obj) {
     out.present = true;
     out.type = detail::str(*p, "type");
     out.duration_ms = detail::integer(*p, "durationMs");
+    out.color = detail::str(*p, "color");
     return out;
 }
 
@@ -245,6 +249,7 @@ inline SceneView parseScene(const json &root) {
     if (scene == nullptr || !scene->is_object()) {
         return out;
     }
+    out.stop_se_on_enter = detail::boolean(*scene, "stopSeOnEnter", false);
     const json *bg = member(*scene, "background");
     if (bg != nullptr && bg->is_object()) {
         out.background.present = true;
@@ -580,6 +585,10 @@ inline MenuMapView parseMenuMap(const json &root) {
     out.map_asset_id = detail::str(*menu, "mapAssetId");
     out.focus_asset_id = detail::str(*menu, "focusAssetId");
     out.show_choice_labels = detail::boolean(*menu, "showChoiceLabels", true);
+    out.fade_ms = detail::integer(*menu, "fadeMs", 0);
+    if (out.fade_ms < 0) {
+        out.fade_ms = 0;
+    }
     const json *items = member(*menu, "items");
     if (items == nullptr || !items->is_array()) {
         return out;
