@@ -459,7 +459,7 @@ void VnView::renderBackground() {
     if (mFade.active()) {
         // FadeIn 的底色就是 render() 开头按 transition.color 设好的清屏色；
         // CrossFade 只交叉两图，不从底色淡入。
-        // FadeThrough 前半只画旧图淡出、后半只画新图淡入，底色同为 transition.color。
+        // FadeThrough 前半只画旧图淡出、后半只画新图淡入，底色同为 FadeClearColor 解析色（含回退）。
         if (mFade.kind() == presentation::FadeKind::FadeThrough) {
             const int a = mFade.throughAlpha();
             if (mFade.isThroughOutPhase()) {
