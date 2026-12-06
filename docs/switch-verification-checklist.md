@@ -122,6 +122,18 @@
 
 ---
 
+## 7b. 全局对话框布局（`manifest.dialogue_box`，本轮新增）
+
+> 验证包级 `dialogue_box` 的框体与正文落点。这是**纯视觉验收**：host 单测只覆盖 manifest 解析与归一化几何换算，框体是否真的位于画面下方、颜色与无正文节点的表现必须在真机确认。
+> 配置写在 `sd:/game_dev/packs/<包>/manifest.json` 根（不是 `content`），整包一套、无逐节点覆盖；`format_version` 仍为 `1`。原作坐标示例见 `docs/galgame-authoring-guide.md` §4.5 / `docs/framework-game-contract.md` §2.3。
+
+- [ ] **7b.1** 给测试包的 `manifest.json` 写入原作坐标示例（`rect: [0.1220703125,0.76171875,0.74609375,0.2213541667]`、`color: "rgb(18,26,74)"`、`opacity: 0.667`、`text_rect: [0.14453125,0.7890625,0.724609375,0.1940104167]`、`line_height: 35`、`choice_lines: 2`），进入有正文节点：确认**半透明深蓝底框位于画面下方**（约屏幕 76%~98% 高度处），**正文起点落在框体左上内侧**（`(148,606)` 量级），不再贴画面顶部；行距约 35px，翻页正常。
+- [ ] **7b.2** 同配置走到有立绘的节点：确认框体盖在立绘之上（立绘底部被半透明框遮住、上层正文清晰可读），即绘制顺序为 背景 → CG → 立绘 → 框体 → 正文 → 选项。
+- [ ] **7b.3** 从 `manifest.json` **移除整个 `dialogue_box`**（或设为非法 `rect` / `text_rect`，如分量 >1 或宽高为 0）后重启：确认**恢复旧布局**——正文从画面顶部 `(70,96)` 起、行高 40、无底框，与未配置前逐像素一致，不 Fatal、不黑屏。
+- [ ] **7b.4** 有配置时进入 **LOGO / 包内菜单等 `dialogue.text` 为空的节点**：确认这些节点**不出现底框**（框体只在有正文时绘制）；返回有正文节点后底框重新出现。
+
+---
+
 ## 8. 日志与失败记录
 
 - [ ] **8.1** 日志位置：`sdmc:/game_dev.log`。每项失败时抄下相关片段（尤其 `G4 PACK_ROOT`、`*_LOAD_FAIL`、`IMG_INIT_FAIL`、Fatal 文案）。
@@ -191,6 +203,7 @@ python F:/tmp/build_sd_gamepack.py     # 生成 F:/ai/game_dev/gamepack_sd/game_
 - 读档恢复静默：SE / 语音 / BGM 回调全程不重播；
 - 语音回调注入、`interruptPrevious` 传递、assetId → 包内路径解析、音量映射；
 - 背景淡入 / crossfade / fadethrough 的 alpha 计算与两段切分、时长钳制、读档抑制状态重置；
+- **对话框配置**：`dialogue_box` 六字段解析、非法 `rect` / `text_rect` 整项禁用、归一化矩形 → 1280×720 像素换算、行高 / 缺省文字区推导、VnView 消费布局与「无正文不画框」gate（源码形状固定）；**框体实际落点 / 颜色 / 遮挡关系仍需真机按 §7b 确认**；
 - 样例字体覆盖全部中文菜单文案；
 - **解耦路径解析**：`sdmc:` / `romfs:` 绝对 URI 原样返回，不被拼成 `romfs:/sdmc:/...`（`tests/test_shell.cpp`）。
 

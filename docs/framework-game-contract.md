@@ -7,7 +7,7 @@
 > 实现细节见 `docs/superpowers/specs/2026-12-03-galgame-framework-design.md`，
 > 框架使用方式见 `docs/galgame-authoring-guide.md`。
 >
-> 最后核对：2026-12-06；§3.5 依据 `source/presentation/character_layout.h` / `content.h` / `vnview.cpp` 的实际实现，§3.6 依据 `source/shell/shell.h` / `source/main.cpp` / `source/presentation/choice_render.h` / `source/presentation/platform_bindings.h` 的实际实现，§5.3 的运行时校验依据 `source/gamepack/pack_validation.*` 与运行时接线的实际实现，其余依据 `source/core/`。
+> 最后核对：2026-12-06；§2.3 依据 `source/manifest/manifest.*` / `source/presentation/dialogue_box.h` / `source/vnview.cpp` 的实际实现，§3.5 依据 `source/presentation/character_layout.h` / `content.h` / `vnview.cpp` 的实际实现，§3.6 依据 `source/shell/shell.h` / `source/main.cpp` / `source/presentation/choice_render.h` / `source/presentation/platform_bindings.h` 的实际实现，§5.3 的运行时校验依据 `source/gamepack/pack_validation.*` 与运行时接线的实际实现，其余依据 `source/core/`。
 
 ---
 
@@ -46,6 +46,7 @@
 | `framework_min` | string | 否 | 运行本游戏所需的最低框架版本，如 `"3.1.0"` |
 | `assets` | object | 否 | `assetId` → 相对游戏包根目录的资源路径；未声明时框架不解析资源路径 |
 | `credits` | array | 否 | 制作人员列表，数组顺序保留；每项为含 `role`/`name` 字符串字段的对象，非对象或缺字段的条目忽略；未声明时为空 |
+| `dialogue_box` | object | 否 | 全局对话框布局（**包级展示配置，不属于 `content`**）：含 `rect` / `color` / `opacity` / `text_rect` / `line_height` / `choice_lines` 六字段，矩形为 0..1 归一化坐标（相对 1280×720）。`rect` 或 `text_rect` 缺失 / 非法 → 整项按未声明处理，回退旧顶部布局。语义追加，`format_version` 保持 `1`。详见 §2.3 |
 
 示例：
 
@@ -73,6 +74,37 @@
 - `boot` 为语义追加，`format_version` 保持 `1`；只接受 `"menu"` / `"game"`，未声明或非法/非字符串值一律按默认 `"menu"` 处理，行为与改动前一致。
 - `boot: "game"` 的语义仅为“选中包后是否跳过框架通用 Title 直接启动游戏”，不指定 LOGO、菜单项或资源；返回路径仍回到通用 Title。
 - `font` 指向的文件必须随游戏包分发，并覆盖壳层菜单文案的字符；框架不提供内置 TTF 字体，也不按文件名猜测字体。选择顺序为：容器索引 `font`（相对容器根）→ 第一个非空包的 `manifest.font`（相对包根）→ 单包回退 `manifest.font`；三级全空时阻断进入游戏，壳层菜单仍只画纯色，但 Fatal 屏会用框架内置 5x7 ASCII 点阵显示归一化诊断码。
+- `dialogue_box` 为语义追加，`format_version` 保持 `1`；未声明或非法时完全走旧布局（正文起点 `(70,96)`、宽 `1140`、行高 `40`），既有包逐像素不变。它是**包级**展示配置，整包一套，无逐节点覆盖，不进入 `content` 契约。
+
+### 2.3 全局对话框布局 `dialogue_box`（表现层版本约定，非核心契约）
+
+`dialogue_box` 是可选对象，整包一套；核心不解析它，不因此提升 `format_version`（仍为 `1`），存档字段不变。对象含以下六个字段：
+
+| 字段 | 类型 | 解析与缺省 / 容错 |
+| --- | --- | --- |
+| `rect` | `[x,y,w,h]` | 必需。四项为有限数字且必须落在 `0..1`（相对 1280×720），`w`/`h` 必须为正；缺失或非法 → `dialogue_box` 整项视为未声明 |
+| `color` | string | 填充色，支持 `#RRGGBB` / `rgb(r,g,b)`；非法或缺失 → 框架固定深蓝 `(14,16,26)`。manifest 只保存原始字符串，转换在表现层完成，避免 manifest 反向依赖表现层 |
+| `opacity` | `[0,1]` | 越界钳位；非数字 / 非有限 / 缺失 → `1.0`。最终 alpha 为 `round(opacity*255)` |
+| `text_rect` | `[x,y,w,h]` | 与 `rect` 同样的有限 / `0..1` / 正宽高校验。缺失时由 `rect` 内缩 24×16 像素推导；**声明了但非法 → `dialogue_box` 整项视为未声明**（不是只丢弃文字区） |
+| `line_height` | integer | 正文行高像素，整数 `8..96`；非整数 / 越界 / 非有限 / 缺失 → `40` |
+| `choice_lines` | integer | `NeedChoice` 节点正文行数，整数 `1..14`；非整数 / 越界 / 非有限 / 缺失 → `min(body_lines, 2)` |
+
+示例（复刻原作坐标，设计稿数值可直接复制）：
+
+```json
+"dialogue_box": {
+  "rect": [0.1220703125, 0.76171875, 0.74609375, 0.2213541667],
+  "color": "rgb(18,26,74)",
+  "opacity": 0.667,
+  "text_rect": [0.14453125, 0.7890625, 0.724609375, 0.1940104167],
+  "line_height": 35,
+  "choice_lines": 2
+}
+```
+
+运行时行为（表现层版本约定）：`VnView` 以 1280×720 把归一化矩形先乘屏幕尺寸再 `llround` 换算为整数像素；`body_lines = max(1, floor(text_h / line_height))`。绘制顺序为 背景 → CG → 立绘 → **对话框填充** → 正文 → 选项，框体覆盖立绘底部；仅当前节点 `dialogue.text` 非空时绘制框体，LOGO / 菜单等无正文节点不出现底框。正文起点为 `text_rect` 左上圆整坐标、行距为 `line_height`，页大小仍由 Stage 唯一提供。
+
+**非目标**：不做逐节点开关 / 覆盖，不渲染说话人姓名，不新增贴图框资源字段（原作为纯色填充）。像素正确性由 Switch 真机验收（见 `docs/switch-verification-checklist.md` §7b）。
 
 ---
 

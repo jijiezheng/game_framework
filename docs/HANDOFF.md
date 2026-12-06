@@ -12,6 +12,8 @@
 
 **平台化收缩（2026-12-06，M7a 后续）**：框架已收缩为平台启动器——通用标题页只保留「新游戏 / 设置 / 退出」，读取 / 鉴赏 / 制作人员由各游戏包自绘；`interaction.choiceActions` 白名单改为 `quit` / `save:N` / `load:N`（N=0..2），框架不再主动收集结局 / CG / 已读。新增 `interaction.platformBindings` 占位符注入供包自绘页查询槽位状态（`global.*` 首版为空串）。当前 host **410/410 通过**、Switch clean build EXIT=0；新行为待真机按 `switch-verification-checklist.md` §2.2 / §7 / §7a 复验。包侧需把旧 `"load"` 迁移为 `load:N`（见 `docs/galgame-authoring-guide.md` §13.7）。
 
+**全局对话框布局（2026-12-06，本轮新增）**：框架开放包级 `manifest.dialogue_box`，整包一套、把正文与半透明底框从画面顶部移到下方。六字段 `rect` / `color` / `opacity` / `text_rect` / `line_height` / `choice_lines`，归一化坐标相对 1280×720；`rect` 或 `text_rect` 非法则整项禁用并回退旧布局。**配置归属包侧**（写在游戏包 `manifest.json`，不属于 `content`、无逐节点覆盖），`format_version` 仍为 `1`；未配置包逐像素不变。**未做项**：逐节点覆盖 / 说话人姓名渲染 / 贴图框资源字段。当前 host **433/433 通过**、Switch clean build EXIT=0；底框落点与颜色待真机按 `switch-verification-checklist.md` §7b 验收。详见 `docs/framework-game-contract.md` §2.3 与 `docs/galgame-authoring-guide.md` §4.5。
+
 ---
 
 ## 1. 已确立的架构共识（最重要的部分）
@@ -73,8 +75,8 @@ PlatformBackend 接口            void* 不透明句柄，platform_backend.h 只
 
 ### 2.2 表现层 ✅ 完整演出闭环（M6 / M7a）
 
-- `source/vnview.*`：逐字显示、立绘/CG、语音转发、翻页、选项
-- `source/presentation/`：`content.h` 解析六块；`cue.h` 三种 SE 触发（immediate / after_ms / at_char）与快进补播；`stage.h` 快照/恢复与 cue 去重；`typewriter.h` 逐字；`background_fade.h` 淡入 / crossfade
+- `source/vnview.*`：逐字显示、立绘/CG、语音转发、翻页、选项；本轮按 `manifest.dialogue_box` 绘制半透明底框（立绘之后、正文之前，无正文节点不画框）
+- `source/presentation/`：`content.h` 解析六块；`cue.h` 三种 SE 触发（immediate / after_ms / at_char）与快进补播；`stage.h` 快照/恢复与 cue 去重；`typewriter.h` 逐字；`background_fade.h` 淡入 / crossfade；`dialogue_box.h` 把归一化矩形换算成 1280×720 整数布局（纯函数，header-only）
 - `text_speed` 是节奏倍率（影响 cue 时间与自动翻页阈值），不是逐字打字机；`shouldAutoAdvance` 收原始 delta 且只在 `NeedAdvance` 调用
 - 读档路径：`Stage::attach(graph)` 非推进挂载 → `LoadSlotSave` → `StepUntilSuspendOrEnd` → `onAfterRestore`，不得先 `load`
 - 读档恢复时 SE / 语音 / BGM 回调静默，不重播；背景直接完整显示，不重放淡入
