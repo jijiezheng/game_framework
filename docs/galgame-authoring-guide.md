@@ -1059,10 +1059,10 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 #### 13.9.6 淡出到纯色再淡入 `transition.type: "fadethrough"`
 
 ```json
-{ "type": "fadethrough", "durationMs": 800, "color": "#FFFFFF" }
+{ "type": "fadethrough", "durationMs": 500, "color": "#FFFFFF" }
 ```
 
-用于表达「旧图平滑淡出为纯色、再从纯色平滑淡入新图」的两段连续过渡（原作 LOGO → TITLE01 观感）。写在 §4.1 的 `content.scene.background.transition` 中：
+用于表达「旧图平滑淡出为纯色、再从纯色平滑淡入新图」的两段连续过渡（原作 LOGO → TITLE01 观感）。示例取 500ms 以匹配启动链 `timed` 节点的 `autoDelayMs`；非 timed 节点可按需加大。写在 §4.1 的 `content.scene.background.transition` 中：
 
 - 单个 `durationMs` 表示两段**总时长**，前后各占一半：`half = durationMs/2`。前半 `[0, half)` 只画旧图，alpha 从 255 线性降到 >0，露出 `color` 纯色；后半 `[half, durationMs]` 只画新图，alpha 从 0 线性升到 255，从纯色淡出。中点一帧背景层为纯色，两段衔接无瞬切帧。
 - `color` 复用 §13.9.2 的 `scene.background.transition.color`（不新增字段）：支持 `#RRGGBB` 与 `rgb(r,g,b)`；**缺省 / 非法 / 非字符串一律回退框架固定底色 `RGB(14,16,26)`**，不 Fatal。
