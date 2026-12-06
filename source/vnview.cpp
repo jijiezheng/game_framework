@@ -1066,7 +1066,84 @@ void VnView::renderHud() {
 }
 
 void VnView::renderSystemMenu() {
-    // Task 5: 在 HUD 之后、结局层之前绘制覆盖层；当前骨架保持空实现。
+    // Closed 必须早退且不得改动任何绘制状态：菜单关闭时逐像素保持原画面。
+    if (mMenuPage == presentation::MenuPage::Closed) {
+        return;
+    }
+    // 覆盖层排版按 1280×720 取常数（真机可调）；只在本函数内用，不新增成员状态。
+    const int panel_w = 640;
+    const int panel_h = 480;
+    const SDL_Rect panel = {(kScreenW - panel_w) / 2, (kScreenH - panel_h) / 2,
+                            panel_w, panel_h};
+    const int text_x = panel.x + 40;
+    const int row_h = 48;
+    int row_y = panel.y + 88;
+    const SDL_Color highlight = {255, 225, 120, 255};
+
+    // 与 renderDialogueBox / renderFlash 同形：保存 blend + draw color，收尾恢复。
+    SDL_BlendMode old_blend = SDL_BLENDMODE_NONE;
+    Uint8 old_r = 255, old_g = 255, old_b = 255, old_a = 255;
+    SDL_GetRenderDrawBlendMode(mRen, &old_blend);
+    SDL_GetRenderDrawColor(mRen, &old_r, &old_g, &old_b, &old_a);
+    SDL_SetRenderDrawBlendMode(mRen, SDL_BLENDMODE_BLEND);
+
+    // 全屏暗化遮罩（alpha≈160）+ 居中面板与描边
+    const SDL_Rect shade = {0, 0, kScreenW, kScreenH};
+    SDL_SetRenderDrawColor(mRen, 8, 10, 18, 160);
+    SDL_RenderFillRect(mRen, &shade);
+    SDL_SetRenderDrawColor(mRen, 24, 28, 46, 236);
+    SDL_RenderFillRect(mRen, &panel);
+    SDL_SetRenderDrawColor(mRen, 110, 150, 210, 220);
+    SDL_RenderDrawRect(mRen, &panel);
+
+    // 行绘制共用一处：光标项加三角标记并换高亮色，其余用正文色 kBodyColor。
+    auto drawRow = [this, text_x, row_h, &row_y, highlight](const std::string &label,
+                                                            bool selected) {
+        const std::string text = selected ? std::string("\xE2\x96\xB6 ") + label
+                                          : std::string("   ") + label;
+        drawText(mRen, mFont, text.c_str(), text_x, row_y,
+                 selected ? highlight : kBodyColor);
+        row_y += row_h;
+    };
+
+    drawText(mRen, mFont, mMenuTitle.c_str(), text_x, panel.y + 28, kBodyColor);
+
+    switch (mMenuPage) {
+        case presentation::MenuPage::Main:
+            for (std::size_t i = 0; i < mMenuItems.size(); ++i) {
+                drawRow(mMenuItems[i].label, i == mMenuCursor);
+            }
+            break;
+        case presentation::MenuPage::Save:
+        case presentation::MenuPage::Load:
+            for (int slot = 0; slot < 3; ++slot) {
+                // 回调可为空（T6 才注入真实实现）：为空时显示破折号，绝不解引用。
+                std::string status = "\xE2\x80\x94"; // "—"
+                if (mSlotStatus != nullptr) {
+                    status = mSlotStatus(slot, mSlotStatusContext);
+                }
+                drawRow("槽 " + std::to_string(slot) + ": " + status,
+                        static_cast<std::size_t>(slot) == mMenuCursor);
+            }
+            break;
+        case presentation::MenuPage::Settings:
+            // 值格式：速度 0..3、音量 0..100 原样；auto_advance 用 开/关 显示。
+            drawRow("文字速度: " + std::to_string(mMenuSettings.text_speed),
+                    mMenuSettingsCursor == 0);
+            drawRow("BGM音量: " + std::to_string(mMenuSettings.bgm_volume),
+                    mMenuSettingsCursor == 1);
+            drawRow("SE音量: " + std::to_string(mMenuSettings.se_volume),
+                    mMenuSettingsCursor == 2);
+            drawRow(std::string("自动推进: ") +
+                        (mMenuSettings.auto_advance ? "开" : "关"),
+                    mMenuSettingsCursor == 3);
+            break;
+        case presentation::MenuPage::Closed:
+            break; // 上方已早退，这里只为覆盖全部枚举值。
+    }
+
+    SDL_SetRenderDrawBlendMode(mRen, old_blend);
+    SDL_SetRenderDrawColor(mRen, old_r, old_g, old_b, old_a);
 }
 
 void VnView::renderEnding() {

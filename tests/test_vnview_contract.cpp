@@ -610,3 +610,14 @@ TEST(vnview_system_menu_setters_declared) {
     CHECK(contains(src, "void setMenuSettings("));
     CHECK(contains(src, "void setSlotStatus("));
 }
+TEST(vnview_menu_render_early_returns_when_closed) {
+    const std::string body = memberBody(readSource("source/vnview.cpp"),
+        "void VnView::renderSystemMenu()");
+    CHECK(contains(body, "mMenuPage == presentation::MenuPage::Closed"));
+    CHECK(body.find("mMenuPage == presentation::MenuPage::Closed") < body.find("SDL_RenderFillRect"));
+}
+TEST(vnview_menu_render_shows_slot_status) {
+    const std::string body = memberBody(readSource("source/vnview.cpp"),
+        "void VnView::renderSystemMenu()");
+    CHECK(contains(body, "mSlotStatus"));
+}
