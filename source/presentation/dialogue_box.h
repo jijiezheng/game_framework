@@ -62,9 +62,12 @@ inline long long mapToScreen(double normalized, int screen_extent) {
     return std::llround(product);
 }
 
+// 归一化矩形每项必须在 [0,1]，且宽高为正；非有限值一并拒绝。
 inline bool validQuad(double x, double y, double w, double h) {
     return std::isfinite(x) && std::isfinite(y) &&
-           std::isfinite(w) && std::isfinite(h) && w > 0.0 && h > 0.0;
+           std::isfinite(w) && std::isfinite(h) &&
+           x >= 0.0 && x <= 1.0 && y >= 0.0 && y <= 1.0 &&
+           w > 0.0 && w <= 1.0 && h > 0.0 && h <= 1.0;
 }
 
 } // namespace dialogue_box_detail
@@ -91,15 +94,18 @@ inline DialogueBoxLayout BuildDialogueBoxLayout(const DialogueBoxManifest &src,
     long long ty = 0;
     long long tw = 0;
     long long th = 0;
-    if (src.text_rect_present &&
-        dialogue_box_detail::validQuad(src.text_x, src.text_y,
-                                       src.text_w, src.text_h)) {
+    if (src.text_rect_present) {
+        // 声明了但非法：整项禁用，返回全 0 布局。
+        if (!dialogue_box_detail::validQuad(src.text_x, src.text_y,
+                                            src.text_w, src.text_h)) {
+            return out;
+        }
         tx = dialogue_box_detail::mapToScreen(src.text_x, screen_w);
         ty = dialogue_box_detail::mapToScreen(src.text_y, screen_h);
         tw = dialogue_box_detail::mapToScreen(src.text_w, screen_w);
         th = dialogue_box_detail::mapToScreen(src.text_h, screen_h);
     } else {
-        // 未声明（或非法）文字区：从框体内缩 24×16 像素推导。
+        // 未声明文字区：从框体内缩 24×16 像素推导。
         tx = px + 24;
         ty = py + 16;
         tw = std::max(0LL, pw - 48);

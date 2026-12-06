@@ -30,7 +30,7 @@ void ReadOptionalString(const json &obj, const char *key, std::string &out) {
     }
 }
 
-// rect 只接受长度 4 的有限数字数组，且宽高必须为正。
+// rect 只接受长度 4 的有限数字数组；每项须落在 [0,1]，且宽高为正。
 bool ReadRect(const json *value, double &x, double &y, double &w, double &h) {
     if (value == nullptr || !value->is_array() || value->size() != 4) {
         return false;
@@ -42,7 +42,7 @@ bool ReadRect(const json *value, double &x, double &y, double &w, double &h) {
             return false;
         }
         const double number = it->get<double>();
-        if (!std::isfinite(number)) {
+        if (!std::isfinite(number) || number < 0.0 || number > 1.0) {
             return false;
         }
         components[index] = number;
@@ -86,7 +86,8 @@ int ClampInteger(const json *value, int lo, int hi, int fallback) {
     return static_cast<int>(number);
 }
 
-// dialogue_box 非法（尤其 rect 非法）时保持 out 的默认禁用状态，不影响其它字段。
+// rect / text_rect 任一非法时整项视为未声明，保持 out 的默认禁用状态；
+// 局部其它字段非法只禁用该项，不影响 manifest 其余字段。
 void ReadDialogueBox(const json *value, DialogueBoxManifest &out) {
     if (value == nullptr || !value->is_object()) {
         return;
@@ -96,13 +97,19 @@ void ReadDialogueBox(const json *value, DialogueBoxManifest &out) {
                   parsed.w, parsed.h)) {
         return;
     }
+    // 声明了 text_rect 但非法 → 整个 dialogue_box 禁用；未声明才走内缩推导。
+    const json *text_rect = FindMember(*value, "text_rect");
+    if (text_rect != nullptr) {
+        if (!ReadRect(text_rect, parsed.text_x, parsed.text_y,
+                      parsed.text_w, parsed.text_h)) {
+            return;
+        }
+        parsed.text_rect_present = true;
+    }
     parsed.present = true;
     ReadOptionalString(*value, "color", parsed.color);
     parsed.opacity =
         ClampNumber(FindMember(*value, "opacity"), 0.0, 1.0, parsed.opacity);
-    parsed.text_rect_present =
-        ReadRect(FindMember(*value, "text_rect"), parsed.text_x, parsed.text_y,
-                 parsed.text_w, parsed.text_h);
     parsed.line_height = ClampInteger(FindMember(*value, "line_height"), 8, 96,
                                       parsed.line_height);
     parsed.choice_lines = ClampInteger(FindMember(*value, "choice_lines"), 1, 14,

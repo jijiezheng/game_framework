@@ -79,6 +79,55 @@ TEST(manifest_dialogue_box_invalid_rect_disables) {
     }
 }
 
+TEST(manifest_dialogue_box_out_of_range_rect_disables) {
+    const char *bad_rects[] = {
+        R"json([1.2,0,1,1])json",
+        R"json([0,-0.1,1,1])json",
+        R"json([0,0,1.2,1])json",
+        R"json([0,0,1,-0.1])json",
+    };
+    for (std::size_t i = 0; i < sizeof(bad_rects) / sizeof(bad_rects[0]); ++i) {
+        Manifest manifest;
+        std::string error;
+        const std::string raw =
+            WithDialogueBox(std::string("{\"rect\":") + bad_rects[i] + "}");
+        CHECK(LoadManifest(raw, manifest, error) == ManifestStatus::Ok);
+        CHECK(!manifest.dialogue_box.present);
+        const presentation::DialogueBoxLayout layout =
+            presentation::BuildDialogueBoxLayout(manifest.dialogue_box, 1280, 720);
+        CHECK(!layout.enabled);
+        CHECK(layout.x == 0 && layout.y == 0 && layout.w == 0 && layout.h == 0);
+    }
+}
+
+TEST(manifest_dialogue_box_invalid_text_rect_disables) {
+    // 声明了 text_rect 但非法 → 整个 dialogue_box 视为未声明，不做内缩推导。
+    const char *bad_text_rects[] = {
+        R"json([0,0,1])json",
+        R"json([0,0,0,1])json",
+        R"json([0,0,1,-1])json",
+        R"json([0,0,1.2,1])json",
+        R"json(["nan",0,1,1])json",
+        R"json("bad")json",
+    };
+    for (std::size_t i = 0;
+         i < sizeof(bad_text_rects) / sizeof(bad_text_rects[0]); ++i) {
+        Manifest manifest;
+        std::string error;
+        const std::string raw = WithDialogueBox(
+            std::string("{\"rect\":[0,0,1,1],\"text_rect\":") +
+            bad_text_rects[i] + "}");
+        CHECK(LoadManifest(raw, manifest, error) == ManifestStatus::Ok);
+        CHECK(!manifest.dialogue_box.present);
+        CHECK(!manifest.dialogue_box.text_rect_present);
+        const presentation::DialogueBoxLayout layout =
+            presentation::BuildDialogueBoxLayout(manifest.dialogue_box, 1280, 720);
+        CHECK(!layout.enabled);
+        CHECK(layout.text_x == 0 && layout.text_y == 0);
+        CHECK(layout.text_w == 0 && layout.text_h == 0);
+    }
+}
+
 TEST(manifest_dialogue_box_clamps_values) {
     Manifest low;
     Manifest high;
@@ -243,4 +292,20 @@ TEST(dialogue_box_layout_invalid_returns_zero) {
     const presentation::DialogueBoxLayout bad_screen =
         presentation::BuildDialogueBoxLayout(valid, 0, 720);
     CHECK(!bad_screen.enabled);
+
+    valid.x = 1.2;
+    const presentation::DialogueBoxLayout outside =
+        presentation::BuildDialogueBoxLayout(valid, 1280, 720);
+    CHECK(!outside.enabled);
+    CHECK(outside.w == 0 && outside.h == 0);
+
+    valid.x = 0.0;
+    valid.text_rect_present = true;
+    valid.text_w = 0.0;
+    valid.text_h = 1.0;
+    const presentation::DialogueBoxLayout bad_text =
+        presentation::BuildDialogueBoxLayout(valid, 1280, 720);
+    CHECK(!bad_text.enabled);
+    CHECK(bad_text.text_x == 0 && bad_text.text_y == 0);
+    CHECK(bad_text.text_w == 0 && bad_text.text_h == 0);
 }
