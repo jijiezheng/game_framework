@@ -86,6 +86,8 @@ int ClampInteger(const json *value, int lo, int hi, int fallback) {
     return static_cast<int>(number);
 }
 
+void ReadNameplate(const json *value, NameplateManifest &out);
+
 // rect / text_rect 任一非法时整项视为未声明，保持 out 的默认禁用状态；
 // 局部其它字段非法只禁用该项，不影响 manifest 其余字段。
 void ReadDialogueBox(const json *value, DialogueBoxManifest &out) {
@@ -114,6 +116,33 @@ void ReadDialogueBox(const json *value, DialogueBoxManifest &out) {
                                       parsed.line_height);
     parsed.choice_lines = ClampInteger(FindMember(*value, "choice_lines"), 1, 14,
                                        parsed.choice_lines);
+    ReadNameplate(FindMember(*value, "nameplate"), parsed.nameplate);
+    out = parsed;
+}
+
+// 名牌非法只影响自身：rect/text_rect 非法时保持 out 的默认禁用状态。
+void ReadNameplate(const json *value, NameplateManifest &out) {
+    if (value == nullptr || !value->is_object()) {
+        return;
+    }
+    NameplateManifest parsed;
+    if (!ReadRect(FindMember(*value, "rect"), parsed.x, parsed.y,
+                  parsed.w, parsed.h)) {
+        return;
+    }
+    const json *text_rect = FindMember(*value, "text_rect");
+    if (text_rect != nullptr) {
+        if (!ReadRect(text_rect, parsed.text_x, parsed.text_y,
+                      parsed.text_w, parsed.text_h)) {
+            return;
+        }
+        parsed.text_rect_present = true;
+    }
+    parsed.present = true;
+    ReadOptionalString(*value, "color", parsed.color);
+    ReadOptionalString(*value, "text_color", parsed.text_color);
+    parsed.opacity =
+        ClampNumber(FindMember(*value, "opacity"), 0.0, 1.0, parsed.opacity);
     out = parsed;
 }
 

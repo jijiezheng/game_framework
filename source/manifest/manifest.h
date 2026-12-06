@@ -17,6 +17,24 @@ struct CreditLine {
     std::string name;
 };
 
+// 说话人名牌配置：依附于 dialogue_box 的子对象，坐标同样是 0..1 归一化值。
+// 颜色只保存原始字符串，由表现层负责解析，避免 manifest 反向依赖 presentation。
+struct NameplateManifest {
+    bool present = false;
+    double x = 0.0;
+    double y = 0.0;
+    double w = 0.0;
+    double h = 0.0;
+    double text_x = 0.0;
+    double text_y = 0.0;
+    double text_w = 0.0;
+    double text_h = 0.0;
+    bool text_rect_present = false;
+    std::string color;
+    std::string text_color;
+    double opacity = -1.0; // 负数表示未声明，布局层沿用父对话框透明度
+};
+
 // 全局对话框配置：坐标均为 0..1 归一化值（相对 1280×720），颜色只保存原始字符串，
 // 由表现层负责解析，避免 manifest 反向依赖 presentation。
 struct DialogueBoxManifest {
@@ -34,6 +52,7 @@ struct DialogueBoxManifest {
     bool text_rect_present = false;
     int line_height = 40;
     int choice_lines = -1; // 负数表示未声明，布局层按 min(body_lines, 2) 推导
+    NameplateManifest nameplate;
 };
 
 struct Manifest {

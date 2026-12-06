@@ -157,4 +157,93 @@ inline DialogueBoxLayout BuildDialogueBoxLayout(const DialogueBoxManifest &src,
     return out;
 }
 
+// 说话人名牌整数布局；默认构造即禁用，未配置名牌时调用方无需改动。
+struct NameplateLayout {
+    bool enabled = false;
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    RgbColor color = {0, 0, 0};
+    int alpha = 0;
+    RgbColor text_color = {234, 238, 248};
+    int text_x = 0;
+    int text_y = 0;
+    int text_w = 0;
+    int text_h = 0;
+};
+
+// 把 manifest 的名牌配置换算成整数像素布局。非法 rect/text_rect、映射后
+// 非正文字尺寸或非法屏幕尺寸一律返回全 0 布局；颜色/透明度非法只回退不禁用。
+inline NameplateLayout BuildNameplateLayout(const NameplateManifest &src,
+                                            const DialogueBoxLayout &parent,
+                                            int screen_w, int screen_h) {
+    NameplateLayout out;
+    if (!src.present || screen_w <= 0 || screen_h <= 0 ||
+        !dialogue_box_detail::validQuad(src.x, src.y, src.w, src.h)) {
+        return out;
+    }
+
+    const long long px = dialogue_box_detail::mapToScreen(src.x, screen_w);
+    const long long py = dialogue_box_detail::mapToScreen(src.y, screen_h);
+    const long long pw = dialogue_box_detail::mapToScreen(src.w, screen_w);
+    const long long ph = dialogue_box_detail::mapToScreen(src.h, screen_h);
+    if (pw <= 0 || ph <= 0) {
+        return out;
+    }
+
+    long long tx = 0;
+    long long ty = 0;
+    long long tw = 0;
+    long long th = 0;
+    if (src.text_rect_present) {
+        // 声明了但非法：整项禁用，回默认全 0 布局而非走内缩推导。
+        if (!dialogue_box_detail::validQuad(src.text_x, src.text_y,
+                                            src.text_w, src.text_h)) {
+            return out;
+        }
+        tx = dialogue_box_detail::mapToScreen(src.text_x, screen_w);
+        ty = dialogue_box_detail::mapToScreen(src.text_y, screen_h);
+        tw = dialogue_box_detail::mapToScreen(src.text_w, screen_w);
+        th = dialogue_box_detail::mapToScreen(src.text_h, screen_h);
+    } else {
+        // 未声明文字区：从名牌框体内缩 24×12 像素推导。
+        tx = px + 12;
+        ty = py + 6;
+        tw = std::max(0LL, pw - 24);
+        th = std::max(0LL, ph - 12);
+    }
+    if (tw <= 0 || th <= 0) {
+        return out;
+    }
+
+    double opacity = src.opacity;
+    if (opacity < 0.0) {
+        // 未声明时继承父对话框实际使用的透明度。
+        opacity = static_cast<double>(parent.alpha) / 255.0;
+    }
+    if (!std::isfinite(opacity)) {
+        opacity = 0.0;
+    }
+    opacity = std::max(0.0, std::min(1.0, opacity));
+
+    out.enabled = true;
+    out.x = dialogue_box_detail::clampToInt(px);
+    out.y = dialogue_box_detail::clampToInt(py);
+    out.w = dialogue_box_detail::clampToInt(pw);
+    out.h = dialogue_box_detail::clampToInt(ph);
+    out.text_x = dialogue_box_detail::clampToInt(tx);
+    out.text_y = dialogue_box_detail::clampToInt(ty);
+    out.text_w = dialogue_box_detail::clampToInt(tw);
+    out.text_h = dialogue_box_detail::clampToInt(th);
+    out.alpha = static_cast<int>(std::llround(opacity * 255.0));
+
+    out.color = parent.color;
+    ParseColor(src.color, out.color);
+    RgbColor text_color = {234, 238, 248};
+    ParseColor(src.text_color, text_color);
+    out.text_color = text_color;
+    return out;
+}
+
 } // namespace presentation
