@@ -48,6 +48,7 @@
 | `assets` | object | 否 | `assetId` → 相对游戏包根目录的资源路径；未声明时框架不解析资源路径 |
 | `credits` | array | 否 | 制作人员列表，数组顺序保留；每项为含 `role`/`name` 字符串字段的对象，非对象或缺字段的条目忽略；未声明时为空 |
 | `dialogue_box` | object | 否 | 全局对话框布局（**包级展示配置，不属于 `content`**）：含 `rect` / `color` / `opacity` / `text_rect` / `line_height` / `choice_lines` 六字段，以及可选子对象 `nameplate`（说话人名牌，见 §2.3）；矩形为 0..1 归一化坐标（相对 1280×720）。`rect` 缺失 / 非法，或 `text_rect` **声明后**非法 → 整项按未声明处理、回退旧顶部布局；`text_rect` 缺失则由 `rect` 内缩推导。`nameplate` 非法只禁用名牌自身，不影响对话框。`format_version` 保持 `1`。详见 §2.3 |
+| `system_menu` | object | 否 | 游戏内系统菜单（**包级展示配置，不属于 `content`**）：可选 `title` 与 `items[]`（每项含 `label` / `action`）；菜单项 `action` 仅限框架能力白名单 `menu:save` / `menu:load` / `menu:auto` / `menu:settings`。未声明时框架提供默认四项；非法项静默跳过，不 Fatal。`format_version` 保持 `1`。详见 §2.4 |
 
 示例：
 
@@ -137,6 +138,24 @@
 运行时行为：**名牌就是正文首行**——名牌文字与正文共用字体 `mFont`、颜色 `{234,238,248}`、起点 `dialogue_box.text_x/text_y`，不画独立底板；`renderNameplate` 与 `renderBody` 共用同一 gate `nameplateActive()`（`nameplate` 布局启用 + `content.dialogue.speaker` 非空 + 正文非空 + 非 `Error`/`Ended`）。有有效名牌时名牌画在正文起点、**正文从下移一个 `line_height` 的位置开始**；无名牌（旁白 / 终态 / 未配置）时正文起点逐像素不变。绘制顺序仍为 背景 → CG → 立绘 → 对话框填充 → **名牌首行** → 正文 → 选项。由此：`nameplate` 的 `rect` 仅作**启用开关**（须合法，解析/布局层据此置 `enabled`），`text_rect` / `color` / `opacity` / `text_color` 仍会解析与换算，但**不再参与绘制**，包侧保留这些字段只为兼容旧契约。`BuildNameplateLayout` 复用对话框的 `validQuad` / `mapToScreen` / `clampToInt` 纯函数做开关判定。**说话人字符串原样绘制**：保留 `【】` 与全角空格，不剥离 / 归一化 / 折行 / 裁剪，超长文本由包侧控制；字号沿用正文 `mFont`，不引入字号切换。字形覆盖由包侧字体保证（样例字体覆盖 36/36 唯一字符，未新增字体覆盖单测）。`nameplate` 非法只禁用名牌，父对话框布局与其它 manifest 字段不变；未声明时完全不绘制名牌也不顺延正文，既有包逐像素不变。像素正确性由 Switch 真机验收（见 `docs/switch-verification-checklist.md` §7b）。
 
 **非目标**：不做逐节点开关 / 覆盖，不新增贴图框资源字段（原作为纯色填充）。像素正确性由 Switch 真机验收（见 `docs/switch-verification-checklist.md` §7b）。
+
+### 2.4 游戏内系统菜单 `system_menu`（表现层版本约定，非核心契约）
+
+`system_menu` 是 manifest 根的**可选对象**，整包一套，**不属于 `content`**，核心不解析它，**不提升 `format_version`（仍为 `1`）**，存档字段不变，也不产生任何 Fatal。未声明（或非对象）时框架仍提供默认四项菜单，旧包行为仅多出 X 键入口。用法示例：
+
+```json
+"system_menu": {
+  "title": "系统菜单",
+  "items": [
+    { "label": "存档", "action": "menu:save" },
+    { "label": "读档", "action": "menu:load" },
+    { "label": "自动推进", "action": "menu:auto" },
+    { "label": "设置", "action": "menu:settings" }
+  ]
+}
+```
+
+`title` 为可选字符串，缺省 `"系统菜单"`；`items` 为可选数组，缺省即上述四项。`items[].label` 可省略（空串用 action 对应默认文案）；`items[].action` 必须是框架能力白名单之一：`menu:save`（打开 3 槽存档页）、`menu:load`（打开 3 槽读档页）、`menu:auto`（就地切换自动推进）、`menu:settings`（就地设置文字速度 / BGM / SE / 自动推进，实时生效并即时存盘）。白名单**只含框架系统能力，不含游戏内容**；`system_menu` 非对象、`items` 非数组、单项非对象或 `action` 不在白名单时该项静默跳过，解析后为空则回默认四项。按键语义与交互流程见 `docs/galgame-authoring-guide.md` §4.7，真机验收见 `docs/switch-verification-checklist.md` §7c。
 
 ---
 
