@@ -145,9 +145,157 @@ void VnView::setSlotStatus(SlotStatusFn fn, void *context) {
 }
 
 void VnView::handleMenuInput(platform::InputMask down) {
-    // Task 4: 用 platform::kInputMenu 的按压沿翻转菜单，并锁存到 mMenuKeyHeld；
-    // 当前骨架保持空实现，菜单不会自行打开。
-    (void)down;
+    // 终态不响应菜单键：覆盖层不能把 Ended / Error 的 Dismiss 路径挡住。
+    if (mStage.finished()) return;
+    if (mStage.kind() == StepResult::Kind::Ended ||
+        mStage.kind() == StepResult::Kind::Error) {
+        return;
+    }
+
+    const bool menu_down = (down & platform::kInputMenu) != 0;
+    const bool menu_pressed = menu_down && !mMenuKeyHeld;
+    mMenuKeyHeld = menu_down; // 锁存按压沿：按住 X 不会每帧翻转页面
+
+    // 进入任何新页都把两枚光标复位到 0：页与页的条目语义不同，沿用旧索引会指向意外项。
+    auto enterPage = [this](presentation::MenuPage page) {
+        mMenuPage = page;
+        mMenuCursor = 0;
+        mMenuSettingsCursor = 0;
+    };
+    auto clearPaceAndTimed = [this]() {
+        mPace.configure(presentation::ReadingSettings(
+            mMenuSettings.text_speed, mMenuSettings.auto_advance));
+        mTimedElapsed = 0;
+    };
+    auto closeMenu = [this, &enterPage, &clearPaceAndTimed]() {
+        clearPaceAndTimed();
+        enterPage(presentation::MenuPage::Closed);
+    };
+
+    // 四项设置共用一条步进路径：A / 左右方向只决定方向与步进量，不复制写入逻辑。
+    auto stepSetting = [this](int row, int direction) {
+        int value = 0;
+        const char *field = nullptr;
+        if (row == 0) {
+            value = mMenuSettings.text_speed + direction;
+            if (value > 3) value = 0;
+            else if (value < 0) value = 3;
+            field = "text_speed";
+        } else if (row == 1 || row == 2) {
+            value = (row == 1 ? mMenuSettings.bgm_volume : mMenuSettings.se_volume) +
+                    direction * 10;
+            if (value > 100) value = 0;
+            else if (value < 0) value = 100;
+            field = row == 1 ? "bgm_volume" : "se_volume";
+        } else {
+            value = mMenuSettings.auto_advance ? 0 : 1; // auto 只翻转
+            field = "auto";
+        }
+        const std::string action = std::string("set:") + field + ":" +
+                                   std::to_string(value);
+        // 先经纯函数校验并落到 scratch mutation，再用其结果更新镜像，避免两处解析漂移。
+        presentation::SettingsMutation mutation(
+            mMenuSettings.text_speed, mMenuSettings.bgm_volume,
+            mMenuSettings.se_volume, mMenuSettings.auto_advance ? 1 : 0);
+        if (!presentation::ApplySettingsAction(action, mutation)) {
+            return;
+        }
+        mMenuSettings.text_speed = mutation.text_speed;
+        mMenuSettings.bgm_volume = mutation.bgm_volume;
+        mMenuSettings.se_volume = mutation.se_volume;
+        mMenuSettings.auto_advance = mutation.auto_value != 0;
+        if (row == 0 || row == 3) {
+            mPace.configure(presentation::ReadingSettings(
+                mMenuSettings.text_speed, mMenuSettings.auto_advance));
+        }
+        if (mSystemAction != nullptr) {
+            mSystemAction(action, mSystemActionContext);
+        }
+    };
+
+    if (menu_pressed) {
+        if (mMenuPage == presentation::MenuPage::Closed) {
+            clearPaceAndTimed();
+            enterPage(presentation::MenuPage::Main);
+        } else if (mMenuPage == presentation::MenuPage::Main) {
+            closeMenu();
+        } else {
+            enterPage(presentation::MenuPage::Main);
+        }
+        return;
+    }
+    if (mMenuPage == presentation::MenuPage::Closed) {
+        return; // Closed 路径不改动任何游戏状态
+    }
+
+    if ((down & platform::kInputCancel) != 0) {
+        if (mMenuPage == presentation::MenuPage::Main) {
+            closeMenu();
+        } else {
+            enterPage(presentation::MenuPage::Main);
+        }
+        return;
+    }
+
+    const bool up = (down & platform::kInputUp) != 0;
+    const bool down_key = (down & platform::kInputDown) != 0;
+    if (up != down_key) {
+        const int delta = up ? -1 : 1;
+        if (mMenuPage == presentation::MenuPage::Settings) {
+            int next = static_cast<int>(mMenuSettingsCursor) + delta;
+            if (next < 0) next = 0;
+            else if (next > 3) next = 3;
+            mMenuSettingsCursor = static_cast<std::size_t>(next);
+        } else {
+            std::size_t count = 3; // Save / Load 固定三槽
+            if (mMenuPage == presentation::MenuPage::Main) {
+                count = mMenuItems.size();
+            }
+            // 光标夹在 [0, count-1]，到边界就停住，不环绕。
+            if (count == 0) {
+                mMenuCursor = 0;
+            } else if (delta < 0) {
+                if (mMenuCursor > 0) --mMenuCursor;
+            } else if (mMenuCursor + 1 < count) {
+                ++mMenuCursor;
+            }
+        }
+        return;
+    }
+
+    if ((down & platform::kInputConfirm) != 0) {
+        if (mMenuPage == presentation::MenuPage::Main) {
+            if (mMenuCursor >= mMenuItems.size()) return;
+            const std::string &action = mMenuItems[mMenuCursor].action;
+            if (!presentation::IsMenuAction(action)) return;
+            if (action == "menu:save" || action == "menu:load") {
+                enterPage(action == "menu:save" ? presentation::MenuPage::Save
+                                                : presentation::MenuPage::Load);
+            } else if (action == "menu:auto") {
+                stepSetting(3, 1);
+            } else {
+                enterPage(presentation::MenuPage::Settings);
+            }
+        } else if (mMenuPage == presentation::MenuPage::Save ||
+                   mMenuPage == presentation::MenuPage::Load) {
+            if (mSystemAction != nullptr) {
+                const std::string action =
+                    (mMenuPage == presentation::MenuPage::Save ? "save:" : "load:") +
+                    std::to_string(mMenuCursor);
+                mSystemAction(action, mSystemActionContext);
+            }
+            closeMenu();
+        } else {
+            stepSetting(static_cast<int>(mMenuSettingsCursor), 1);
+        }
+        return;
+    }
+
+    const bool left = (down & platform::kInputLeft) != 0;
+    const bool right = (down & platform::kInputRight) != 0;
+    if (mMenuPage == presentation::MenuPage::Settings && left != right) {
+        stepSetting(static_cast<int>(mMenuSettingsCursor), left ? -1 : 1);
+    }
 }
 
 // 注入后重建基线：不重置打字机进度，仅让后续绘制 / 换页用替换后的行。

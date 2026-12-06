@@ -550,9 +550,47 @@ TEST(main_loads_font_with_manifest_font_size) {
 }
 
 TEST(vnview_system_menu_input_uses_edge_detection) {
+    // kInputMenu 必须落在 handleMenuInput 的真实逻辑里，不能只在注释中出现。
     const std::string src = readSource("source/vnview.cpp");
-    CHECK(contains(src, "kInputMenu"));
-    CHECK(contains(src, "mMenuKeyHeld"));
+    const std::string body =
+        memberBody(src, "void VnView::handleMenuInput(platform::InputMask");
+    CHECK(!body.empty());
+    CHECK(contains(body, "kInputMenu"));
+    CHECK(contains(body, "mMenuKeyHeld"));
+}
+TEST(vnview_menu_main_dispatches_menu_actions) {
+    const std::string body = memberBody(readSource("source/vnview.cpp"),
+        "void VnView::handleMenuInput(platform::InputMask");
+    CHECK(contains(body, "presentation::IsMenuAction"));
+    CHECK(contains(body, "mSystemAction"));
+}
+TEST(vnview_menu_settings_dispatches_set_actions) {
+    const std::string body = memberBody(readSource("source/vnview.cpp"),
+        "void VnView::handleMenuInput(platform::InputMask");
+    CHECK(contains(body, "presentation::ApplySettingsAction"));
+    CHECK(contains(body, "mPace.configure"));
+}
+TEST(vnview_menu_toggle_clears_timers_on_both_edges) {
+    const std::string body = memberBody(readSource("source/vnview.cpp"),
+        "void VnView::handleMenuInput(platform::InputMask");
+    CHECK(contains(body, "mTimedElapsed = 0"));
+    CHECK(contains(body, "mPace.configure"));
+}
+TEST(vnview_menu_input_ignores_finished_stage) {
+    // 终态不得被菜单键重新拉回游戏，也不能挡住 update 的 Dismiss 路径。
+    const std::string body = memberBody(readSource("source/vnview.cpp"),
+        "void VnView::handleMenuInput(platform::InputMask");
+    const std::string::size_type finished = body.find("mStage.finished()");
+    const std::string::size_type ended = body.find("StepResult::Kind::Ended");
+    const std::string::size_type error = body.find("StepResult::Kind::Error");
+    const std::string::size_type toggle = body.find("kInputMenu");
+    CHECK(finished != std::string::npos);
+    CHECK(ended != std::string::npos);
+    CHECK(error != std::string::npos);
+    CHECK(toggle != std::string::npos);
+    CHECK(finished < toggle);
+    CHECK(ended < toggle);
+    CHECK(error < toggle);
 }
 TEST(vnview_system_menu_gates_game_update_when_open) {
     const std::string src = readSource("source/vnview.cpp");
