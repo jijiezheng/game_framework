@@ -106,6 +106,17 @@ public:
         Mix_PlayChannel(0, chunk, 0);
     }
 
+    virtual void stopAllSe() override {
+        // 只停 SE 通道：channel 0 由 Mix_ReserveChannels(1) 预留给语音，
+        // Mix_HaltChannel(-1) 会连它一起停掉，因此逐通道跳过 channel 0。
+        const int total = Mix_AllocateChannels(-1);
+        for (int ch = 1; ch < total; ++ch) {
+            if (Mix_Playing(ch)) {
+                Mix_HaltChannel(ch);
+            }
+        }
+    }
+
     virtual const std::string &activeBgmPath() const {
         return active_;
     }

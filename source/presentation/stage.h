@@ -117,7 +117,8 @@ public:
     Stage(const StageLayout &layout, MeasureTextFn measure, void *measure_context,
           PlaySeFn play, void *play_context,
           PlayBgmFn play_bgm = nullptr, void *bgm_context = nullptr,
-          PlayVoiceFn play_voice = nullptr, void *voice_context = nullptr)
+          PlayVoiceFn play_voice = nullptr, void *voice_context = nullptr,
+          StopSeFn stop_se = nullptr, void *stop_context = nullptr)
         : mLayout(layout),
           mMeasure(measure),
           mMeasureContext(measure_context),
@@ -127,6 +128,9 @@ public:
           mBgmContext(bgm_context),
           mPlayVoice(play_voice),
           mVoiceContext(voice_context),
+          mStopSe(stop_se),
+          mStopContext(stop_context),
+          mTimedRestoreSuppressed(false),
           mSession(),
           mStep(),
           mContent(),
@@ -228,6 +232,9 @@ public:
         // CG 是持续视觉字段，行级 CG 不在核心快照中：必须重放游标及之前所有行的
         // CG 声明（后声明覆盖先声明），否则在无 CG 声明的游标行读档会丢失更早的 CG。
         replayPersistentLineVisualsBefore(static_cast<long long>(cursor));
+        // 恢复的 timed step 仍带 node_kind：必须抑制自动推进，直到玩家
+        // 读完整页并推进到下一节点（正常 applyStep 清除）。恢复路径不调 StopSe。
+        mTimedRestoreSuppressed = true;
         mFinished = false;
         mError.clear();
         return true;
@@ -328,6 +335,34 @@ public:
 
     StepResult::Kind kind() const {
         return mStep.kind;
+    }
+
+    // timed 节点的自动推进延时（毫秒）；非 timed、非 NeedAdvance、延时非正
+    // 或恢复抑制态一律返回 -1（表现层据此保持手动推进语义）。
+    int autoAdvanceDelayMs() const {
+        if (mStep.node_kind != "timed" ||
+            mStep.kind != StepResult::Kind::NeedAdvance ||
+            mTimedRestoreSuppressed || mContent.dialogue.auto_delay_ms <= 0) {
+            return -1;
+        }
+        if (mContent.dialogue.auto_delay_ms >
+            static_cast<long long>(std::numeric_limits<int>::max())) {
+            return std::numeric_limits<int>::max();
+        }
+        return static_cast<int>(mContent.dialogue.auto_delay_ms);
+    }
+
+    // timed + NeedAdvance 且未抑制，但 delay 非正/非有限（解析为 -1）：
+    // 供表现层按节点节流诊断，不参与自动推进决策。
+    bool timedAutoDelayInvalid() const {
+        return mStep.node_kind == "timed" &&
+               mStep.kind == StepResult::Kind::NeedAdvance &&
+               !mTimedRestoreSuppressed &&
+               mContent.dialogue.auto_delay_ms <= 0;
+    }
+
+    bool timedRestoreSuppressed() const {
+        return mTimedRestoreSuppressed;
     }
 
     const std::string &nodeId() const {
@@ -547,9 +582,14 @@ private:
                      " node=" + mStep.node_id;
             return false;
         }
+        // 正常节点进入：解除恢复抑制；停音先于本节点 SE/BGM 触发，避免误停新音效
+        mTimedRestoreSuppressed = false;
         // 核心不解析 content；这里才取出演出指令并装载本节点的音效 cue
         mContent = parseContent(mStep.content_raw);
         accumulateSnapshot(mContent);
+        if (mContent.scene.stop_se_on_enter && mStopSe != nullptr) {
+            mStopSe(mStopContext);
+        }
         // BGM 播放请求只在正常推进时发出；continue / 未知 / 未声明一律不重发
         const BgmSpec &bgm = mContent.audio.bgm;
         if (mContent.audio.bgm.present && mPlayBgm != nullptr &&
@@ -673,6 +713,9 @@ private:
     void *mBgmContext;
     PlayVoiceFn mPlayVoice;
     void *mVoiceContext;
+    StopSeFn mStopSe;
+    void *mStopContext;
+    bool mTimedRestoreSuppressed;
     Session mSession;
     StepResult mStep;
     ContentView mContent;

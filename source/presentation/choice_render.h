@@ -32,6 +32,13 @@ inline bool UseMapChoiceRendering(const ContentView &view, std::size_t choice_co
     return view.menu_map.items.size() == choice_count;
 }
 
+// 节点进入时是否启动贴图淡入：复用 map 选项的形状判定，但此时纹理可能尚未
+// 解码，不能用 renderer 的 map_texture_available 作为前置条件。
+inline bool ShouldStartMapFade(const ContentView &view, std::size_t choice_count) {
+    return view.menu_map.fade_ms > 0 && !view.menu_map.map_asset_id.empty() &&
+           UseMapChoiceRendering(view, choice_count, true);
+}
+
 namespace detail {
 
 // 先按安全区间夹住缩放结果再做 lround：区间端点均为整数且落在 long long 内，

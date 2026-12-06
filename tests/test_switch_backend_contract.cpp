@@ -48,6 +48,7 @@ namespace {
 std::string g_voice_path;
 bool g_voice_interrupt = false;
 int g_voice_calls = 0;
+int g_stop_all_se_calls = 0;
 
 // host 不链接 <switch.h>：用最小测试替身验证 AudioSink 的语音契约
 struct VoiceProbe : platform::AudioSink {
@@ -63,6 +64,9 @@ struct VoiceProbe : platform::AudioSink {
         g_voice_interrupt = interrupt_previous;
         ++g_voice_calls;
     }
+    virtual void stopAllSe() override {
+        ++g_stop_all_se_calls;
+    }
 };
 
 } // namespace
@@ -73,4 +77,10 @@ TEST(audio_sink_has_voice_interface) {
     CHECK(g_voice_calls == 1);
     CHECK(g_voice_path == "sdmc:/voice/test.ogg");
     CHECK(g_voice_interrupt == true);
+}
+
+TEST(audio_sink_has_stop_all_se_interface) {
+    VoiceProbe probe;
+    probe.stopAllSe();
+    CHECK(g_stop_all_se_calls == 1);
 }

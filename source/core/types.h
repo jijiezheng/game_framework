@@ -120,6 +120,7 @@ struct StepResult {
     enum class Kind { NeedAdvance, NeedChoice, Ended, Error } kind;
 
     std::string node_id;
+    std::string node_kind;    // 挂起节点的 kind，供表现层区分 timed 与 presentation
     std::string content_raw;  // content 的透传文本，核心不解析
     std::string ending_id;    // 仅 Ended 时有意义
     std::vector<ChoiceView> choices;

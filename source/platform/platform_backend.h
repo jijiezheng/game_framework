@@ -17,6 +17,8 @@ public:
     virtual void setVolumes(int bgm_0_100, int se_0_100) = 0;
     virtual const std::string &activeBgmPath() const = 0;
     virtual void playVoice(const std::string &path, bool interrupt_previous) = 0;
+    // 停播全部 SE；channel 0 的语音保留通道不受影响
+    virtual void stopAllSe() = 0;
 };
 class PlatformBackend {
 public:

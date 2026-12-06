@@ -21,6 +21,7 @@ namespace presentation {
 struct TransitionSpec {
     std::string type;
     int duration_ms = 0;
+    std::string color;  // 空串表示沿用固定清屏底色
     bool present = false;
 };
 
@@ -51,6 +52,7 @@ struct SceneView {
     bool cg_present = false;
     std::vector<CharacterSpec> characters;
     std::vector<ScreenEffectSpec> screen_effects;
+    bool stop_se_on_enter = false;  // 缺省兼容：进入节点不停 SE
 };
 
 struct BgmSpec {
@@ -149,6 +151,7 @@ struct MenuMapView {
     std::vector<MenuMapItemView> items;
     // 贴图模式下是否叠加绘制 core 的 choice label。底图自带按钮文字时设 false。
     bool show_choice_labels = true;
+    int fade_ms = 0;  // 贴图淡入时长；0 表示立即显示
     bool present = false;
 };
 
@@ -236,6 +239,7 @@ inline TransitionSpec parseTransition(const json &obj) {
     out.present = true;
     out.type = detail::str(*p, "type");
     out.duration_ms = detail::integer(*p, "durationMs");
+    out.color = detail::str(*p, "color");
     return out;
 }
 
@@ -245,6 +249,7 @@ inline SceneView parseScene(const json &root) {
     if (scene == nullptr || !scene->is_object()) {
         return out;
     }
+    out.stop_se_on_enter = detail::boolean(*scene, "stopSeOnEnter", false);
     const json *bg = member(*scene, "background");
     if (bg != nullptr && bg->is_object()) {
         out.background.present = true;
@@ -460,7 +465,14 @@ inline DialogueView parseDialogue(const json &root) {
             out.pacing_type = detail::str(*pacing, "type");
             const json *delay = member(*pacing, "autoDelayMs");
             if (delay != nullptr && delay->is_number()) {
-                out.auto_delay_ms = static_cast<long long>(delay->get<double>());
+                const double v = delay->get<double>();
+                // 先判有限，再判是否落在 long long 可表示范围：
+                // 直接转换 1e300 等有限超范围值是未定义行为。
+                if (std::isfinite(v) &&
+                    v >= static_cast<double>(std::numeric_limits<long long>::min()) &&
+                    v < static_cast<double>(std::numeric_limits<long long>::max())) {
+                    out.auto_delay_ms = static_cast<long long>(v);
+                }
             }
         }
         const json *events = member(*dialogue, "lineEvents");
@@ -580,6 +592,24 @@ inline MenuMapView parseMenuMap(const json &root) {
     out.map_asset_id = detail::str(*menu, "mapAssetId");
     out.focus_asset_id = detail::str(*menu, "focusAssetId");
     out.show_choice_labels = detail::boolean(*menu, "showChoiceLabels", true);
+    // fadeMs 不能直接走 detail::integer：其 int 静态转换会让 4294967296
+    // 这类值回绕为 0/正数，事后按 int 判范围已无法识破。这里先按 64 位读取，
+    // 判定合法后再窄化；unsigned 先与 1000000ULL 比较，避免转成 long long
+    // 时触发实现定义行为（例如超过 LONG_MAX 的值）。
+    const json *fade = member(*menu, "fadeMs");
+    if (fade != nullptr) {
+        if (fade->is_number_unsigned()) {
+            const unsigned long long raw = fade->get<unsigned long long>();
+            if (raw <= 1000000ULL) {
+                out.fade_ms = static_cast<int>(raw);
+            }
+        } else if (fade->is_number_integer()) {
+            const long long raw = fade->get<long long>();
+            if (raw >= 0 && raw <= 1000000LL) {
+                out.fade_ms = static_cast<int>(raw);
+            }
+        }
+    }
     const json *items = member(*menu, "items");
     if (items == nullptr || !items->is_array()) {
         return out;

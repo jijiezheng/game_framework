@@ -85,7 +85,7 @@ Status ParseGuard(const json *value, Graph &graph, Guard **out);
 // 节点类型是否合法
 bool IsKnownNodeKind(const std::string &kind) {
     return kind == "presentation" || kind == "router" || kind == "action" ||
-           kind == "terminal";
+           kind == "terminal" || kind == "timed";
 }
 
 // 解析状态引用；键名兼容 ns 与 namespace 两种写法

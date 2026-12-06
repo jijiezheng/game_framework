@@ -18,6 +18,9 @@
 #include "test_line_cursor_restore.cpp"
 // 光标音单测复用上述 helper；T1 一次性接在既定接线点，后续任务只读复用其 helper
 #include "test_cursor_se.cpp"
+// timed 核心节点单测与屏幕闪光单测由 T1 一次性接线，后续任务只读复用
+#include "test_timed_node.cpp"
+#include "test_screen_flash.cpp"
 // 背景过渡纯逻辑单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_background_fade.cpp"
 // 样例包字体覆盖度单测同样并入本翻译单元，不新增 CMake 源文件

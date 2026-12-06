@@ -70,14 +70,15 @@ VnView::VnView(void *ren, void *font,
                presentation::PlaySeFn play_se, void *se_context,
                presentation::PlayBgmFn play_bgm, void *bgm_context,
                const presentation::ReadingSettings &reading_settings,
-               presentation::PlayVoiceFn play_voice, void *voice_context)
+               presentation::PlayVoiceFn play_voice, void *voice_context,
+               presentation::StopSeFn stop_se, void *stop_context)
     : mRen(static_cast<SDL_Renderer *>(ren)),
       mFont(static_cast<TTF_Font *>(font)),
       mPace(reading_settings),
       mStage(presentation::StageLayout(kTextW, kBodyLines, kChoiceBodyLines),
              measureText, static_cast<TTF_Font *>(font),
              play_se, se_context, play_bgm, bgm_context,
-             play_voice, voice_context),
+             play_voice, voice_context, stop_se, stop_context),
       mResolveAsset(resolve_asset),
       mResolveContext(resolve_context) {
 }
@@ -124,8 +125,15 @@ bool VnView::load(const Graph &graph) {
     mFade.reset();
     mFadeFromAssetId.clear();
     mBackgroundAssetId.clear();
+    mMapFade.reset();
+    mMapFadeAssetId.clear();
+    mFlashQueue.clear();
+    mTimedElapsed = 0;
+    mUnknownEffectLogNodeId.clear();
+    mUnknownEffectTypesLogged.clear();
     mLastVisualNodeId.clear();
     mLastMapFallbackNodeId.clear();
+    mTimedDelayDiag.reset();
     mSystemActionMissingLogged = false;
     syncNodeVisuals(true);
     return ok;
@@ -146,6 +154,9 @@ void VnView::update(platform::InputMask down, float dt) {
     // 随后用原始 ms 推进过渡；选项 / 终态画面里过渡仍继续。
     syncNodeVisuals(false);
     mFade.advance(ms);
+    mMapFade.advance(ms);
+    // 闪光队列按原始 ms 串行推进；一次 update 最多出队一项
+    mFlashQueue.advance(ms);
 
     const bool confirm = (down & platform::kInputConfirm) != 0;
     const bool cancel = (down & platform::kInputCancel) != 0;
@@ -197,12 +208,37 @@ void VnView::update(platform::InputMask down, float dt) {
             mStage.handle(presentation::StageInput::Advance);
         }
     } else if (mStage.kind() == StepResult::Kind::NeedAdvance) {
+        const int timed_delay_ms = mStage.autoAdvanceDelayMs();
+        if (mStage.timedAutoDelayInvalid() &&
+            mTimedDelayDiag.shouldLog(mStage.nodeId())) {
+            printf("VNView: timed node %s has invalid autoDelayMs, falling back to manual\n",
+                   mStage.nodeId().c_str());
+        }
         if (confirm && !mTypewriter.completed()) {
             // 未全显：A 只全显当前页，不翻页，也不走跳过语义
             revealAllText();
-        } else if (confirm ||
-                   (mTypewriter.completed() && mPace.shouldAutoAdvance(ms))) {
-            // 自动翻页只用原始 ms 计时，且只在全显后生效
+        } else if (confirm) {
+            mStage.handle(presentation::StageInput::Advance);
+            mTimedElapsed = 0;
+        } else if (timed_delay_ms > 0) {
+            // timed 节点用原始 ms 累计并逐页推进；生效时完全跳过设置驱动的
+            // mPace.shouldAutoAdvance，避免两个计时源叠加。决策为纯函数，
+            // 命中后只在这里清一次累计并提交一次 Advance；同节点非末页
+            // 下一帧继续累计。
+            mTimedElapsed = presentation::AccumulateTimedElapsed(
+                mTimedElapsed, ms, timed_delay_ms);
+            const bool is_timed = timed_delay_ms > 0;
+            const presentation::TimedAdvanceDecision decision =
+                presentation::DecideTimedAdvance(
+                    is_timed, timed_delay_ms, mTimedElapsed,
+                    presentation::TimedAdvanceKind::NeedAdvance,
+                    mStage.timedRestoreSuppressed());
+            if (decision.commit_advance) {
+                mStage.handle(presentation::StageInput::Advance);
+                mTimedElapsed = 0;
+            }
+        } else if (mTypewriter.completed() && mPace.shouldAutoAdvance(ms)) {
+            // 非 timed 节点沿用设置驱动自动翻页（只用原始 ms，且全显后生效）
             mStage.handle(presentation::StageInput::Advance);
         }
     }
@@ -264,6 +300,12 @@ bool VnView::onAfterRestore(const StepResult &step) {
     mFade.reset();
     mFadeFromAssetId.clear();
     mBackgroundAssetId = mStage.presentation().background_asset_id;
+    // 恢复静默：不重播闪光、不启动贴图淡入、不继承定时累计；
+    // 把视觉基线设为当前节点，后续 syncNodeVisuals 不会重新装配队列。
+    mFlashQueue.clear();
+    mMapFade.reset();
+    mMapFadeAssetId.clear();
+    mTimedElapsed = 0;
     mLastVisualNodeId = mStage.nodeId();
     mLastMapFallbackNodeId.clear();
     mSystemActionMissingLogged = false;
@@ -283,7 +325,36 @@ void VnView::syncNodeVisuals(bool force) {
         return;
     }
     mLastVisualNodeId = node;
-    const presentation::SceneView &scene = mStage.content().scene;
+    // 换节点：定时累计重新开始（页内翻页不重置，逐页自动推进）
+    mTimedElapsed = 0;
+    if (node != mUnknownEffectLogNodeId) {
+        mUnknownEffectLogNodeId = node;
+        mUnknownEffectTypesLogged.clear();
+    }
+
+    // 闪光装配独立于背景过渡：必须早于 background.present 的提前返回，
+    // 否则 SGGG 这类"仅闪光、无背景"节点永远不会装配。
+    // 装配决策在纯函数里完成；这里仅按节点 + type 记录未知类型日志。
+    const std::vector<presentation::ScreenEffectSpec> &effects =
+        mStage.presentation().screen_effects;
+    mFlashQueue.assemble(effects);
+    for (std::size_t i = 0; i < effects.size(); ++i) {
+        if (!presentation::ShouldRenderFlash(effects[i].type) &&
+            mUnknownEffectTypesLogged.insert(effects[i].type).second) {
+            printf("VNView: ignore unknown screen effect type: %s\n",
+                   effects[i].type.c_str());
+        }
+    }
+    // 贴图淡入同样在换节点时（而非 renderChoices 每帧）启动。
+    mMapFade.reset();
+    mMapFadeAssetId.clear();
+    const presentation::ContentView &content = mStage.content();
+    if (presentation::ShouldStartMapFade(content, mStage.choices().size())) {
+        mMapFadeAssetId = content.menu_map.map_asset_id;
+        mMapFade.begin(presentation::FadeKind::FadeIn, content.menu_map.fade_ms);
+    }
+
+    const presentation::SceneView &scene = content.scene;
     if (!scene.background.present) {
         return;
     }
@@ -307,7 +378,13 @@ void VnView::syncNodeVisuals(bool force) {
 }
 
 void VnView::render() {
-    SDL_SetRenderDrawColor(mRen, 14, 16, 26, 255);
+    // 清屏底色可配：FadeIn / 静态背景用 transition.color（非法/空串回退固定色）；
+    // CrossFade 不消费它，固定用框架底色（两图交叉覆盖全屏）。
+    const presentation::TransitionSpec &transition =
+        mStage.content().scene.background.transition;
+    const presentation::RgbColor clear =
+        presentation::FadeClearColor(transition.type, transition.color);
+    SDL_SetRenderDrawColor(mRen, clear.r, clear.g, clear.b, 255);
     SDL_RenderClear(mRen);
 
     if (mStage.kind() == StepResult::Kind::Error) {
@@ -319,6 +396,8 @@ void VnView::render() {
     renderCharacters();
     renderBody();
     renderChoices();
+    // 闪光盖住画面元素，但调试 HUD 始终可见
+    renderFlash();
     renderHud();
     if (mStage.kind() == StepResult::Kind::Ended) {
         renderEnding();
@@ -358,13 +437,18 @@ SDL_Texture *VnView::textureForAsset(const std::string &asset_id, const char *ki
 }
 
 void VnView::drawWithAlpha(SDL_Texture *tex, int alpha) {
+    drawWithAlpha(tex, nullptr, nullptr, alpha);
+}
+
+void VnView::drawWithAlpha(SDL_Texture *tex, const SDL_Rect *src, const SDL_Rect *dst,
+                           int alpha) {
     SDL_BlendMode old_blend = SDL_BLENDMODE_NONE;
     Uint8 old_alpha = 255;
     SDL_GetTextureBlendMode(tex, &old_blend);
     SDL_GetTextureAlphaMod(tex, &old_alpha);
     SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
     SDL_SetTextureAlphaMod(tex, static_cast<Uint8>(alpha));
-    SDL_RenderCopyEx(mRen, tex, nullptr, nullptr, 0, nullptr, SDL_FLIP_NONE);
+    SDL_RenderCopyEx(mRen, tex, src, dst, 0, nullptr, SDL_FLIP_NONE);
     // 恢复原有状态，避免污染后续静态背景 / 立绘 dimmed 绘制
     SDL_SetTextureBlendMode(tex, old_blend);
     SDL_SetTextureAlphaMod(tex, old_alpha);
@@ -373,6 +457,8 @@ void VnView::drawWithAlpha(SDL_Texture *tex, int alpha) {
 void VnView::renderBackground() {
     const std::string &asset_id = mStage.presentation().background_asset_id;
     if (mFade.active()) {
+        // FadeIn 的底色就是 render() 开头按 transition.color 设好的清屏色；
+        // CrossFade 只交叉两图，不从底色淡入。
         const int a = mFade.alpha();
         if (mFade.kind() == presentation::FadeKind::CrossFade) {
             SDL_Texture *from = textureForAsset(mFadeFromAssetId, "background");
@@ -482,8 +568,12 @@ void VnView::renderChoices() {
     const bool use_map = presentation::UseMapChoiceRendering(mStage.content(), choices.size(),
                                                               map_texture != nullptr);
     if (use_map) {
+        // 底图与焦点图共用同一 alpha；label 在其后绘制，不受淡入影响。
+        const int map_alpha = (mMapFadeAssetId == content.menu_map.map_asset_id)
+                                  ? mMapFade.alpha()
+                                  : 255;
         // 底图铺满输出；焦点图是全屏源图，只按当前项 rect 裁切一块到目标位置。
-        SDL_RenderCopyEx(mRen, map_texture, nullptr, nullptr, 0, nullptr, SDL_FLIP_NONE);
+        drawWithAlpha(map_texture, map_alpha);
         SDL_Texture *focus = content.menu_map.focus_asset_id.empty()
                                  ? nullptr
                                  : textureForAsset(content.menu_map.focus_asset_id,
@@ -506,7 +596,7 @@ void VnView::renderChoices() {
                 src.h = std::max(0, std::min(src.h, kMapSourceH - src.y));
                 if (src.w > 0 && src.h > 0) {
                     SDL_Rect dst = {mapped.x, mapped.y, mapped.w, mapped.h};
-                    SDL_RenderCopyEx(mRen, focus, &src, &dst, 0, nullptr, SDL_FLIP_NONE);
+                    drawWithAlpha(focus, &src, &dst, map_alpha);
                 }
             }
             const ChoiceView &view = choices[i];
@@ -575,6 +665,30 @@ void VnView::renderChoices() {
         drawText(mRen, mFont, label.c_str(), kTextX, y, color);
         y += kChoiceRowH;
     }
+}
+
+void VnView::renderFlash() {
+    if (mFlashQueue.empty()) {
+        return;
+    }
+    const presentation::FlashCue &cue = mFlashQueue.front();
+    const int alpha = mFlashQueue.frontAlpha();
+    if (alpha <= 0) {
+        return;
+    }
+    // 保存/恢复 blend mode 与 draw color，避免污染后续 HUD / 结局层绘制
+    SDL_BlendMode old_blend = SDL_BLENDMODE_NONE;
+    Uint8 old_r = 255, old_g = 255, old_b = 255, old_a = 255;
+    SDL_GetRenderDrawBlendMode(mRen, &old_blend);
+    SDL_GetRenderDrawColor(mRen, &old_r, &old_g, &old_b, &old_a);
+    SDL_SetRenderDrawBlendMode(mRen, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(mRen, static_cast<Uint8>(cue.color.r),
+                           static_cast<Uint8>(cue.color.g),
+                           static_cast<Uint8>(cue.color.b),
+                           static_cast<Uint8>(alpha));
+    SDL_RenderFillRect(mRen, nullptr);
+    SDL_SetRenderDrawBlendMode(mRen, old_blend);
+    SDL_SetRenderDrawColor(mRen, old_r, old_g, old_b, old_a);
 }
 
 void VnView::renderHud() {
