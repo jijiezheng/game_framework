@@ -23,6 +23,10 @@
 #include "test_screen_flash.cpp"
 // 背景过渡纯逻辑单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_background_fade.cpp"
+// 立绘分层定位纯逻辑与解析单测同样并入本翻译单元，不新增 CMake 源文件；
+// content 单测复用 test_stage.cpp 的 helper，必须在其后并入
+#include "test_character_layout.cpp"
+#include "test_character_content.cpp"
 // 样例包字体覆盖度单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_font_coverage.cpp"
 // 平台无关选项渲染纯函数单测同样并入本翻译单元，不新增 CMake 源文件

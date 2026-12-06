@@ -31,12 +31,51 @@ struct BackgroundSpec {
     bool present = false;
 };
 
+// anchor 字面严格小写：纹理上的哪个点对齐到 (x,y) 指定的屏幕位置。
+enum class Anchor {
+    TopLeft, Top, TopRight,
+    Left, Center, Right,
+    BottomLeft, Bottom, BottomRight,
+};
+
+// 未知 / 大小写不符一律返回 false，调用方自行决定回退值。
+inline bool parseAnchor(const std::string &text, Anchor &out) {
+    if (text == "topleft")     { out = Anchor::TopLeft; return true; }
+    if (text == "top")         { out = Anchor::Top; return true; }
+    if (text == "topright")    { out = Anchor::TopRight; return true; }
+    if (text == "left")        { out = Anchor::Left; return true; }
+    if (text == "center")      { out = Anchor::Center; return true; }
+    if (text == "right")       { out = Anchor::Right; return true; }
+    if (text == "bottomleft")  { out = Anchor::BottomLeft; return true; }
+    if (text == "bottom")      { out = Anchor::Bottom; return true; }
+    if (text == "bottomright") { out = Anchor::BottomRight; return true; }
+    return false;
+}
+
+// 一层立绘：assetId 必填；变换四项要么整组声明、要么整组继承角色级。
+struct CharacterLayerSpec {
+    std::string asset_id;
+    bool transform_present = false;
+    double x = 0.0;
+    double y = 0.0;
+    double scale = 1.0;
+    Anchor anchor = Anchor::Center;
+};
+
 struct CharacterSpec {
     std::string slot;
     std::string actor_id;
     std::string appearance_id;
     std::string motion;
     bool dimmed = false;
+    // 角色级归一化变换；transform_present=false 时走旧路径（居中底对齐 720 高）
+    bool transform_present = false;
+    double x = 0.5;
+    double y = 1.0;
+    double scale = 1.0;
+    Anchor anchor = Anchor::Bottom;
+    int z = 0;
+    std::vector<CharacterLayerSpec> layers;
 };
 
 struct ScreenEffectSpec {
@@ -216,6 +255,72 @@ inline double number(const json &obj, const char *key, double fallback = 0.0) {
     return (p != nullptr && p->is_number()) ? p->get<double>() : fallback;
 }
 
+// 归一化坐标：先判有限再钳到 [0,1]；非法返回 false 且不改写 out。
+inline bool normalized(const json &obj, const char *key, double &out) {
+    const json *p = member(obj, key);
+    if (p == nullptr || !p->is_number()) {
+        return false;
+    }
+    const double value = p->get<double>();
+    if (!std::isfinite(value)) {
+        return false;
+    }
+    if (value < 0.0) {
+        out = 0.0;
+    } else if (value > 1.0) {
+        out = 1.0;
+    } else {
+        out = value;
+    }
+    return true;
+}
+
+// 缩放倍率：有限且 >0 才生效，钳到 [0.01,100]；非法返回 false。
+inline bool positiveScale(const json &obj, const char *key, double &out) {
+    const json *p = member(obj, key);
+    if (p == nullptr || !p->is_number()) {
+        return false;
+    }
+    const double value = p->get<double>();
+    if (!std::isfinite(value) || value <= 0.0) {
+        return false;
+    }
+    if (value < 0.01) {
+        out = 0.01;
+    } else if (value > 100.0) {
+        out = 100.0;
+    } else {
+        out = value;
+    }
+    return true;
+}
+
+// z 先按 64 位读取再窄化，避免 int 回绕（与 fadeMs 同构）。
+inline bool boundedInt(const json &obj, const char *key, int &out) {
+    const json *p = member(obj, key);
+    if (p == nullptr) {
+        return false;
+    }
+    if (p->is_number_unsigned()) {
+        const unsigned long long raw = p->get<unsigned long long>();
+        if (raw > static_cast<unsigned long long>(std::numeric_limits<int>::max())) {
+            return false;
+        }
+        out = static_cast<int>(raw);
+        return true;
+    }
+    if (p->is_number_integer()) {
+        const long long raw = p->get<long long>();
+        if (raw < static_cast<long long>(std::numeric_limits<int>::min()) ||
+            raw > static_cast<long long>(std::numeric_limits<int>::max())) {
+            return false;
+        }
+        out = static_cast<int>(raw);
+        return true;
+    }
+    return false;
+}
+
 inline std::vector<std::string> stringArray(const json &root, const char *key) {
     std::vector<std::string> out;
     const json *p = member(root, key);
@@ -274,6 +379,59 @@ inline SceneView parseScene(const json &root) {
             c.appearance_id = detail::str(item, "appearanceId");
             c.motion = detail::str(item, "motion");
             c.dimmed = detail::boolean(item, "dimmed");
+
+            // 角色级变换：任一项声明有效即整组启用；缺省维持默认。
+            double value = 0.0;
+            if (detail::normalized(item, "x", value)) {
+                c.x = value;
+                c.transform_present = true;
+            }
+            if (detail::normalized(item, "y", value)) {
+                c.y = value;
+                c.transform_present = true;
+            }
+            if (detail::positiveScale(item, "scale", value)) {
+                c.scale = value;
+                c.transform_present = true;
+            }
+            Anchor parsed = Anchor::Bottom;
+            if (parseAnchor(detail::str(item, "anchor"), parsed)) {
+                c.anchor = parsed;
+                c.transform_present = true;
+            }
+            int z = 0;
+            if (detail::boundedInt(item, "z", z)) {
+                c.z = z;
+            }
+
+            // layers：非数组忽略；非对象元素跳过；层级变换 all-or-nothing。
+            const json *layers = detail::member(item, "layers");
+            if (layers != nullptr && layers->is_array()) {
+                for (size_t li = 0; li < layers->size(); ++li) {
+                    const json &layer_item = (*layers)[li];
+                    if (!layer_item.is_object()) {
+                        continue;
+                    }
+                    CharacterLayerSpec layer;
+                    layer.asset_id = detail::str(layer_item, "assetId");
+                    double lx = 0.0, ly = 0.0, ls = 0.0;
+                    Anchor la = Anchor::Center;
+                    const bool has_x = detail::normalized(layer_item, "x", lx);
+                    const bool has_y = detail::normalized(layer_item, "y", ly);
+                    const bool has_s = detail::positiveScale(layer_item, "scale", ls);
+                    const bool has_a =
+                        parseAnchor(detail::str(layer_item, "anchor"), la);
+                    // 四项全部声明才构成有效层级变换，否则整组继承角色级。
+                    if (has_x && has_y && has_s && has_a) {
+                        layer.transform_present = true;
+                        layer.x = lx;
+                        layer.y = ly;
+                        layer.scale = ls;
+                        layer.anchor = la;
+                    }
+                    c.layers.push_back(layer);
+                }
+            }
             out.characters.push_back(c);
         }
     }

@@ -350,11 +350,26 @@ id 只要全局唯一即可，但**保持可读性**对排查兜底链、死端�
 | 类型 | 路径 | 规格 | 现状 |
 | --- | --- | --- | --- |
 | 背景 | 游戏包 `gfx/bg/*.png`（`manifest.bg_dir`） | 1280×720，PNG | 表现层按全屏铺满绘制 |
-| 立绘 | 游戏包 `gfx/char/*.png` | 高度 720，宽度按比例，PNG 带透明 | 表现层水平居中、底部对齐 |
-
-立绘尺寸不是强制的，表现层按 `高度=720` 等比缩放。**建议**立绘原始高度就是 720，避免运行时缩放损失画质。
+| 立绘 | 游戏包 `gfx/char/*.png` | PNG 带透明；尺寸按需 | 无新字段时等比缩放到 720 高、水平居中、底部对齐（旧路径）；声明定位字段后按归一化坐标 + anchor + scale 分层放置 |
 
 **assetId 必须注册**：立绘与 CG 的 `assetId` 都要写进 `manifest.assets`，框架**不按目录猜路径**。立绘取角色声明的 `appearanceId`（为空则取 `actorId`），CG 取快照字段 `cg_asset_id`。未注册、解析失败或纹理加载失败时静默跳过绘制并写日志，正文照常显示。
+
+**立绘定位与分层（本轮新增）**：写在 `content.scene.characters[]` 的每个角色对象上。
+
+- 角色级字段：`x` / `y`（归一化 0..1，锚点在屏幕上的位置，非法钳到 `[0,1]`）、`scale`（相对纹理原始像素的倍数，合法范围 `[0.01,100]`，缺省 `1.0`）、`anchor`（字符串枚举，见下）、`z`（整数层序，小者先画，可为负，缺省 `0`）。
+- `anchor` 九值（严格小写）：`topleft` `top` `topright` / `left` `center` `right` / `bottomleft` `bottom` `bottomright`，表示纹理上哪个点对齐到 `(x,y)`；缺省 `bottom`。大小写不符或未知取值视为未声明。
+- `layers`（数组）：一个角色内嵌多层（如 body + face）。每层 `{ "assetId": ..., "x": ..., "y": ..., "scale": ..., "anchor": ... }`，**四项变换必须整组声明**才生效，否则整组继承角色级；数组顺序即层序，后者覆盖前者。`assetId` 为空的层跳过。
+- **兼容回退**：未声明任何新字段且 `layers` 为空 → 走旧路径（等比 720 高、居中底对齐），现有包画面不变；声明了角色级变换但无 `layers` → 单纹理按变换放置；有 `layers` → 逐层按各自（或继承）变换绘制。
+- 坐标允许为负（角色可宽于 / 高于屏幕）；`scale` 以纹理原始像素为基准，故 140×133 的 face 层不会随 400×768 的 body 层被错误放大。
+
+```json
+{ "slot": "1", "actorId": "角色名", "appearanceId": "BODY__FACE",
+  "x": 0.30, "y": 1.0, "scale": 1.0, "anchor": "bottom", "z": 5,
+  "layers": [
+    { "assetId": "BODY" },
+    { "assetId": "FACE", "x": 0.42, "y": 0.72, "scale": 1.0, "anchor": "topleft" }
+  ] }
+```
 
 **背景 transition（M7a 已交付，`fadethrough` 为本轮新增）**：写在 `content.scene.background.transition`，形如 `{ "type": "crossfade", "durationMs": 400 }`；也可写 `{ "type": "fadethrough", "durationMs": 500, "color": "#FFFFFF" }`（见 §13.9.6，该 500ms 示例匹配启动链 `autoDelayMs`，非 timed 节点可加大）。
 
@@ -855,7 +870,7 @@ M3 的 BGM / SE 播放回调都只打日志（假回调），不接 `Mix_PlayMus
 | 项 | 现状 |
 | --- | --- |
 | 逐字打字机渲染 | `VnView` 按 `text_speed` 推进页内字符，正文用 `VisiblePrefix` 截断绘制；`at_char` cue 由全局字符序号补触发。A 键先全显本页、再翻页；读档后按 §12.3 恢复并直接全显 |
-| 角色立绘绘制 | 按快照 `characters` 的 slot 绘制，`appearanceId` 优先于 `actorId`，等比缩放、居中底对齐，`dimmed` 用半透明；不含 motion |
+| 角色立绘绘制 | 按快照 `characters` 的 `(z,slot)` 排序绘制；无新字段走旧路径（`appearanceId` 优先于 `actorId`，等比缩放、居中底对齐），有定位字段 / `layers` 则按归一化坐标 + anchor + scale 逐层放置（见 §4.1）；`dimmed` 用半透明；不含 motion |
 | CG 绘制 | 快照 `cg_asset_id` 非空时全屏铺满，复用纹理缓存与负缓存 |
 | 语音播放 | `content.audio.voice` 经 `PlayVoiceFn` → `main` → `AudioSink::playVoice` 播放，只支持 WAV，复用 SE 音量，支持打断；恢复路径静默（§4.3） |
 | BGM / SE 播放 | M5 已交付：Switch 后端经 SDL_mixer 播放真实 BGM / SE（§14） |
@@ -1089,7 +1104,7 @@ M5 把平台能力收进 `platform::PlatformBackend` / `platform::AudioSink`（`
 
 ### 14.2 仍未交付
 
-M6 已交付逐字打字机、角色立绘（静态帧）、CG 与语音播放，M7a 已交付淡入 / 背景 transition（见 §12.4）；**仍未交付**的是立绘 motion 动画、video 播放，以及桌面 / Web 后端，均归 M7。
+M6 已交付逐字打字机、角色立绘（静态帧）、CG 与语音播放，M7a 已交付淡入 / 背景 transition，本轮已交付立绘分层定位与缩放（归一化坐标 / anchor 枚举 / 内嵌 layers，见 §4.1）；**仍未交付**的是立绘 motion 动画、video 播放，以及桌面 / Web 后端，均归 M7。
 
 ### 14.3 Switch 实机验证步骤
 

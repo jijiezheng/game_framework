@@ -20,6 +20,7 @@
 #include "core/graph.h"
 #include "platform/platform_backend.h"
 #include "presentation/background_fade.h"
+#include "presentation/character_layout.h"
 #include "presentation/reading_pace.h"
 #include "presentation/screen_flash.h"
 #include "presentation/stage.h"
@@ -140,6 +141,9 @@ private:
     void renderBackground();
     void renderCg();
     void renderCharacters();
+    // 按归一化变换绘制单层立绘；变换已由调用方解析（继承或覆盖）。
+    void drawCharacterLayer(const std::string &asset_id, double x, double y,
+                            double scale, presentation::Anchor anchor, bool dimmed);
     void renderBody();
     void renderChoices();
     // 闪光盖住画面元素，但必须在 HUD 之前绘制
