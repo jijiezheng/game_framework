@@ -294,6 +294,13 @@ TEST(dialogue_box_choice_panel_y_above_text) {
     CHECK(presentation::ChoicePanelY(100, 800, 720) == 8);
 }
 
+TEST(dialogue_box_choice_panel_y_reserves_nameplate) {
+    // 名牌顶部低于正文时面板改以名牌为基准；否则与 3 参结果一致。
+    CHECK(presentation::ChoicePanelY(568, 120, 720, 518) == 390);
+    CHECK(presentation::ChoicePanelY(568, 120, 720, 568) == 440);
+    CHECK(presentation::ChoicePanelY(568, 120, 720, 700) == 440);
+}
+
 TEST(dialogue_box_layout_color_fallback) {
     DialogueBoxManifest src;
     src.present = true;

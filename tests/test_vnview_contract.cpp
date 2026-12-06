@@ -413,6 +413,18 @@ TEST(vnview_choice_panel_uses_configured_box) {
     CHECK(contains(body, "kScreenH - kChoiceBottom - panel_h"));
 }
 
+TEST(vnview_choice_panel_reserves_enabled_nameplate) {
+    // 同时配置对话框与名牌时，4 参重载必须以 mNameplate.y 为保留区顶部。
+    const std::string source = readSource("source/vnview.cpp");
+    const std::string body = memberBody(source, "void VnView::renderChoices()");
+    CHECK(!body.empty());
+    CHECK(contains(body, "mDialogueBox.enabled && mNameplate.enabled"));
+    CHECK(contains(body,
+                   "presentation::ChoicePanelY(mDialogueBox.text_y, panel_h, kScreenH, mNameplate.y)"));
+    CHECK(contains(body,
+                   "presentation::ChoicePanelY(mDialogueBox.text_y, panel_h, kScreenH)"));
+}
+
 TEST(main_wires_dialogue_box_layout) {
     // main 必须把包级配置换算后注入 VnView。
     const std::string source = readSource("source/main.cpp");
@@ -468,6 +480,18 @@ TEST(vnview_nameplate_gates_on_speaker_and_kind) {
     CHECK(contains(body, "dialogue.speaker.empty()"));
     CHECK(contains(body, "StepResult::Kind::Error"));
     CHECK(contains(body, "StepResult::Kind::Ended"));
+}
+
+TEST(vnview_nameplate_gates_on_empty_dialogue_text) {
+    // 无正文节点不画名牌；gate 必须早于 renderDialogueBox 之外的 SDL 调用。
+    const std::string source = readSource("source/vnview.cpp");
+    const std::string body = memberBody(source, "void VnView::renderNameplate()");
+    CHECK(!body.empty());
+    const std::string::size_type gate = body.find("dialogue.text.empty()");
+    const std::string::size_type sdl = body.find("SDL_GetRenderDrawBlendMode");
+    CHECK(gate != std::string::npos);
+    CHECK(sdl != std::string::npos);
+    CHECK(gate < sdl);
 }
 
 TEST(vnview_nameplate_restores_sdl_state) {

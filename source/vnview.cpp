@@ -659,8 +659,12 @@ void VnView::renderNameplate() {
     if (!mNameplate.enabled) {
         return;
     }
-    // 叙述节点 / 终态节点没有说话人：不得画空名牌。三道 gate 全在 SDL 状态改动之前。
+    // 叙述节点 / 终态节点没有说话人，或无正文：不得画悬空名牌。
+    // 所有 gate 全在 SDL 状态改动之前，与 renderDialogueBox 同规则。
     if (mStage.content().dialogue.speaker.empty()) {
+        return;
+    }
+    if (mStage.content().dialogue.text.empty()) {
         return;
     }
     const StepResult::Kind kind = mStage.kind();
@@ -803,9 +807,12 @@ void VnView::renderChoices() {
     const int panel_h = n * kChoiceRowH + kChoicePadY * 2;
     // 配置对话框时选项面板移到正文上方，避免覆盖 NeedChoice 的正文；
     // 未配置时保持旧的底部布局，老包逐像素不变。
-    const int panel_y = mDialogueBox.enabled
-                            ? presentation::ChoicePanelY(mDialogueBox.text_y, panel_h, kScreenH)
-                            : kScreenH - kChoiceBottom - panel_h;
+    const int panel_y =
+        (mDialogueBox.enabled && mNameplate.enabled)
+            ? presentation::ChoicePanelY(mDialogueBox.text_y, panel_h, kScreenH, mNameplate.y)
+            : (mDialogueBox.enabled
+                   ? presentation::ChoicePanelY(mDialogueBox.text_y, panel_h, kScreenH)
+                   : kScreenH - kChoiceBottom - panel_h);
 
     SDL_SetRenderDrawBlendMode(mRen, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(mRen, 10, 12, 24, 205);

@@ -82,6 +82,12 @@ inline int ChoicePanelY(int text_y, int panel_h, int screen_h) {
     return dialogue_box_detail::clampToInt(std::max(8LL, std::min(desired, hi)));
 }
 
+// 名牌启用时把保留区顶部当作额外的上边界：复用 3 参版本，只替换 text_y。
+// 老包仍走 3 参调用，行为逐像素不变。
+inline int ChoicePanelY(int text_y, int panel_h, int screen_h, int reserve_y) {
+    return ChoicePanelY(std::min(text_y, reserve_y), panel_h, screen_h);
+}
+
 // 把 manifest 的对话框配置换算成整数像素布局。
 // 禁用、非法矩形或非法屏幕尺寸一律返回全 0 布局，调用方据此走旧路径。
 inline DialogueBoxLayout BuildDialogueBoxLayout(const DialogueBoxManifest &src,
@@ -173,13 +179,13 @@ struct NameplateLayout {
     int text_h = 0;
 };
 
-// 把 manifest 的名牌配置换算成整数像素布局。非法 rect/text_rect、映射后
-// 非正文字尺寸或非法屏幕尺寸一律返回全 0 布局；颜色/透明度非法只回退不禁用。
+// 把 manifest 的名牌配置换算成整数像素布局。父对话框禁用、非法 rect/text_rect、
+// 映射后非正文字尺寸或非法屏幕尺寸一律返回全 0 布局；颜色/透明度非法只回退不禁用。
 inline NameplateLayout BuildNameplateLayout(const NameplateManifest &src,
                                             const DialogueBoxLayout &parent,
                                             int screen_w, int screen_h) {
     NameplateLayout out;
-    if (!src.present || screen_w <= 0 || screen_h <= 0 ||
+    if (!parent.enabled || !src.present || screen_w <= 0 || screen_h <= 0 ||
         !dialogue_box_detail::validQuad(src.x, src.y, src.w, src.h)) {
         return out;
     }

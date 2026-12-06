@@ -45,6 +45,16 @@ TEST(nameplate_absent_yields_disabled_layout) {
     CHECK(!layout.enabled);
 }
 
+TEST(nameplate_disabled_parent_yields_disabled_layout) {
+    // 父对话框禁用（如文字区折叠为 0）时不能留下悬空名牌。
+    const presentation::DialogueBoxLayout parent;
+    CHECK(!parent.enabled);
+    const presentation::NameplateLayout layout =
+        presentation::BuildNameplateLayout(ValidNameplate(), parent, 1280, 720);
+    CHECK(!layout.enabled);
+    CHECK(layout.x == 0 && layout.y == 0 && layout.w == 0 && layout.h == 0);
+}
+
 TEST(nameplate_rect_maps_exact_pixels) {
     const presentation::DialogueBoxLayout parent = ValidParent();
     const presentation::NameplateLayout layout =
