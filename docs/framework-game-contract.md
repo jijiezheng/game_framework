@@ -7,7 +7,7 @@
 > 实现细节见 `docs/superpowers/specs/2026-12-03-galgame-framework-design.md`，
 > 框架使用方式见 `docs/galgame-authoring-guide.md`。
 >
-> 最后核对：2026-12-06；§3.5 依据 `source/presentation/character_layout.h` / `content.h` / `vnview.cpp` 的实际实现，§5.3 的运行时校验依据 `source/gamepack/pack_validation.*` 与运行时接线的实际实现，其余依据 `source/core/`。
+> 最后核对：2026-12-06；§3.5 依据 `source/presentation/character_layout.h` / `content.h` / `vnview.cpp` 的实际实现，§3.6 依据 `source/shell/shell.h` / `source/main.cpp` / `source/presentation/choice_render.h` / `source/presentation/platform_bindings.h` 的实际实现，§5.3 的运行时校验依据 `source/gamepack/pack_validation.*` 与运行时接线的实际实现，其余依据 `source/core/`。
 
 ---
 
@@ -145,7 +145,21 @@ line, jp, zh, off, source_offs
 
 几何换算位于平台无关纯逻辑（`source/presentation/character_layout.h`）：`dst = round((x,y)*屏幕尺寸 − anchor分数*round(纹理尺寸*scale))`；`long long` 中间量防溢出，非法输入返回 0 矩形并跳过绘制。像素正确性由 Switch 真机验收。
 
-### 3.6 禁止事项
+### 3.6 平台化收缩契约（表现层版本约定，非核心契约）
+
+框架只提供平台能力（选包、启动、设置、存储后端、字体、音频），游戏专属菜单与数据展示全部归游戏包。核心仍把 `content` 原样不透明透传，不提升 `format_version`（仍为 `1`）。
+
+| 契约 | 收缩后形状 |
+| --- | --- |
+| 通用标题页 `shell.kTitleItems` | 固定三项：新游戏 / 设置 / 退出；读取 / 鉴赏 / 制作人员不再出现 |
+| `ShellMode` / `ShellActionKind` | 仅保留平台模式与 `StartGame`/`Quit`；移除 `LoadGame`/`SaveGame`/`Gallery`/`Credits` |
+| 系统动作 `interaction.choiceActions` | 白名单 `quit`、`save:N`、`load:N`（N=0..2 单数字）；无参数 / 越界 / 多位数按普通选项退化 |
+| `interaction.platformBindings` | 可选对象：占位符 `"{...}"` → 数据源键；数据源白名单 `slot.<N>.status` / `global.endings` / `global.cgs` / `global.readNodes`（`global.*` 首版返回空串） |
+| 存储机制 | `SaveBackend` / `CommitSlotSave` / `LoadSlotSave` / 按包前缀隔离**保留**，由系统动作触发；X 键存档入口移除；框架不再主动收集结局 / CG / 已读 |
+
+框架只做占位符替换与槽位状态查询，不解释游戏语义。替换值由宿主在进入游戏时按当前节点 `platformBindings` 注入 VnView（`source/vnview.cpp`），打字机配置与正文绘制共用同一份替换后行，避免逐字截断错位。
+
+### 3.7 禁止事项
 
 - 核心模块里出现任何具体字段名（`lines`、`zh`、`role` 等）。
 - 校验器因为游戏多了字段而报错。

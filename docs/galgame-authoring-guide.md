@@ -382,7 +382,7 @@ id 只要全局唯一即可，但**保持可读性**对排查兜底链、死端�
 
 字体由游戏包提供，路径由 `manifest.font` 指定（相对包根，例如样例包的 `font/sample_zh.ttf`），表现层以 **30px** 打开。框架不内置字体；容器索引 `font` → 第一个非空包的 `manifest.font` → 单包回退 `manifest.font` 三级全空时，壳层只画纯色并阻断进入游戏。
 
-- **字体必须覆盖框架菜单文案的字符**（`source/shell/shell.h` 的 `kTitleItems` 及提示文字都是中文：`新游戏/读取/鉴赏/设置/制作人员/退出` 等）。缺字形时 `TTF_RenderUTF8_Blended` 画不出文字，但字体句柄非空，不会触发"无字体纯色"兜底，真机表现为「程序能开、菜单全空」。子集化时务必把菜单字符一起保留；`tests/test_font_coverage.cpp` 会校验样例包字体。
+- **字体必须覆盖框架菜单文案的字符**（`source/shell/shell.h` 的 `kTitleItems` 及提示文字都是中文：`新游戏/设置/退出` 等）。缺字形时 `TTF_RenderUTF8_Blended` 画不出文字，但字体句柄非空，不会触发"无字体纯色"兜底，真机表现为「程序能开、菜单全空」。子集化时务必把菜单字符一起保留；`tests/test_font_coverage.cpp` 会校验样例包字体。
 - 全量 CJK 字体约 10 MB，之前是 `.nro` 体积的主要来源；迁出后它只占游戏包体积。要压体积就做子集化（只保留剧本用到的字符），能降到 1–2 MB。
 - 剧本文本必须是 **UTF-8**。
 
@@ -940,7 +940,7 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 - `"menu"` 或未声明：选中包后进入框架通用标题页（现有行为）。
 - `"game"`：选中包后**跳过框架通用 Title，直接启动游戏**。它只表达“是否跳过通用 Title”，不指定 LOGO、菜单项或资源；LOGO 第一帧、包内菜单都由包内剧本自己实现。
 - 只接受字符串 `"menu"` / `"game"`；非法值或非字符串按未声明处理，回退 `"menu"`。`format_version` 保持 `1`，旧包不加该字段行为不变。
-- 游戏内按 `+` 返回仍回到通用标题页；`load` 系统动作进入读档菜单（选槽恢复后的返回路径仍到通用标题页），多包换包/设置能力不退化。`quit` 系统动作则直接退出应用，**不经过通用标题页**（见 §13.7）。
+- 游戏内按 `+` 返回仍回到通用标题页；`load:N` 系统动作按槽恢复（返回路径仍到通用标题页），多包换包/设置能力不退化。`save:N` 在当前会话内落盘、不退出游戏；`quit` 系统动作直接退出应用，**不经过通用标题页**（见 §13.7）。读取 / 鉴赏 / 制作人员菜单由包自绘，框架不再提供这些通用标题页入口。
 
 ### 13.6 包内贴图菜单 `content.menuMap`
 
@@ -976,15 +976,39 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 ```json
 "interaction": {
   "choiceStyle": "map",
-  "choiceActions": ["", "load", "", "", "quit"]
+  "choiceActions": ["", "load:0", "save:1", "", "quit"]
 }
 ```
 
-- 白名单仅 `"load"` / `"quit"`；空串、未知值、越界（数组长度不足）都按**普通选项**处理，走 `SubmitPlayerChoice(edge_id)`。
-- `"load"`：确认该项时**退出当前游戏会话**，打开读档菜单，玩家选槽后以该 slot 重新启动恢复。当前会话**未提交的进度不会自动保存进槽位**（与 `+` 返回标题会提交已见 CG / 已读节点不同）；需要保留进度就先按 `X` 存档。
+框架已平台化收缩：**通用标题页只有新游戏 / 设置 / 退出三项**，读取 / 鉴赏 / 制作人员等游戏内菜单全部由包自绘，通过系统动作接回平台存储能力。
+
+- 白名单：`"quit"`、`"save:N"`、`"load:N"`，其中 `N` 是 `0..2` 的**单个数字**（槽号）。无参数的 `"load"` / `"save"`、越界槽 `"load:3"`、多位数 `"load:01"`、大小写变体一律按**普通选项**处理，走 `SubmitPlayerChoice(edge_id)`。
+- `"save:N"`：把当前会话提交到槽 N（无框架 UI）；成功 / 失败写日志与警告。**当前会话内完成，不退出游戏**。
+- `"load:N"`：退出当前会话并按槽 N 重新启动恢复；空槽返回错误并留在当前界面（回通用标题页），不进入游戏。
 - `"quit"`：退出应用。
-- 有动作的选项**不提交 core、不推进状态、不写存档**；`load` / `quit` 由宿主 Shell 处理。
-- `choiceActions` 属表现层版本约定，核心不认识它，不提升 `format_version`；包内 STITLE 的“続きから / ゲーム終了”即分别用 `load` / `quit` 实现。
+- 有动作的选项**不提交 core、不推进状态**；由宿主按 `system_action` 字符串分派。
+- `choiceActions` 属表现层版本约定，核心不认识它，不提升 `format_version`。包内 STITLE 的“続きから / ゲーム終了”应分别迁移为 `load:N` / `quit`（旧 `"load"` 已不再识别）。
+
+### 13.7a 平台数据注入 `interaction.platformBindings`（包自绘页的数据来源）
+
+包自绘存档 / 读档页需要知道哪些槽有存档。在 `interaction` 中声明占位符 → 平台数据源键的映射：
+
+```json
+"interaction": {
+  "choiceActions": ["load:0", "load:1", "load:2", "quit"],
+  "platformBindings": {
+    "{slot0}": "slot.0.status",
+    "{slot1}": "slot.1.status",
+    "{slot2}": "slot.2.status"
+  }
+}
+```
+
+- 占位符键必须形如 `"{...}"`（内部不得再含花括号）；值必须是字符串；形状不符的条目静默忽略。
+- 数据源键白名单：`slot.<N>.status`（N=0..2，值为 `"空"` / `"已保存"`）、`global.endings` / `global.cgs` / `global.readNodes`（**首版恒为空串**——框架已不再主动收集结局 / CG / 已读，包需自行管理这些记录）。
+- 宿主在进入游戏时按当前节点的 `platformBindings` 解析值，替换 `dialogue.text` 与选项 label 中的占位符；未声明 / 未知占位符保留原文。
+- 注意：注入发生在进入游戏时（首节点）。若同一会话内不同节点声明了不同的 `platformBindings`，host 单测不覆盖节点级动态变更；建议把自绘存档页的固定占位符集中声明在入口节点。
+- 该字段属表现层版本约定，核心不解析、`content` 原样透传，不提升 `format_version`。
 
 ### 13.8 焦点移动音 `interaction.cursorSe`
 
@@ -1111,6 +1135,6 @@ M6 已交付逐字打字机、角色立绘（静态帧）、CG 与语音播放�
 1. 在 devkitPro MSYS2 shell 中构建样例包产物：`"F:/devkitPro/usr/bin/bash.exe" -lc "cd /f/ai/game_dev && make ROMFS=examples/sample_gamepack"`（需要干净构建时先 `make clean`）。
 2. 把产出的 `.nro` 拷到 Switch SD 卡，在 hbmenu 中**按住 R** 点开该游戏（否则 HID 权限不完整）。
 3. 确认 BGM / SE 实际出声；按 `+` 返回标题后 BGM 停止；在标题页读档恢复游戏后 BGM 继续播放。日志见 `sdmc:/game_dev.log`。
-4. 游戏中按 `X` 保存 → 回标题读取该存档 → 确认续播；确认语音出声且 `interrupt_previous` 能打断上一条语音。
+4. 游戏中通过包自绘菜单的 `save:N` 保存 → 用 `load:N` 读取该槽 → 确认续播；确认语音出声且 `interrupt_previous` 能打断上一条语音。框架不再绑定 `X` 键存档入口。
 
 > 上述是实机验收步骤；本轮已完成构建验证，音频听感需在 Switch 上按本节确认。

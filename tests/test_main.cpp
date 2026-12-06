@@ -31,6 +31,8 @@
 #include "test_font_coverage.cpp"
 // 平台无关选项渲染纯函数单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_choice_render.cpp"
+// 平台数据占位符替换与解析单测同样并入本翻译单元
+#include "test_platform_bindings.cpp"
 // 样例包单测同样并入本翻译单元，不新增 CMake 源文件
 #include "test_sample_pack.cpp"
 // 平台层文件 SaveBackend 单测同样并入本翻译单元
