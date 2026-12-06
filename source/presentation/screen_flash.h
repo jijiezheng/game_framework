@@ -1,18 +1,23 @@
-// screen_flash.h —— 平台无关的全屏闪光纯函数（header-only）
+// screen_flash.h —— 平台无关的启动链演出纯函数（header-only）
 //
-// 不依赖 SDL / libnx / switch.h，只负责颜色解析、alpha 与类型判定。
-// 贴图淡入的 alpha 由 background_fade.h::BackgroundFade::alpha() 提供，不在此重复实现。
+// 不依赖 SDL / libnx / switch.h，负责颜色解析、闪光队列推进、alpha 决策与
+// timed 节点原始 ms 累计。贴图淡入的 alpha 由 background_fade.h 提供，不在此重复实现。
 #pragma once
 
 #include <cctype>
 #include <cstddef>
 #include <string>
+#include <vector>
 
 namespace presentation {
 
 struct RgbColor {
     int r, g, b;
 };
+
+inline bool operator==(const RgbColor &a, const RgbColor &b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b;
+}
 
 namespace screen_flash_detail {
 
@@ -137,6 +142,96 @@ inline int FlashAlpha(int elapsed_ms, int duration_ms) {
 // 本轮只渲染严格匹配 "flash" 的效果；未知类型静默忽略，不 Fatal。
 inline bool ShouldRenderFlash(const std::string &type) {
     return type == "flash";
+}
+
+// 队列项：颜色 + 原始 ms 进度。duration_ms<=0 表示"渲染一帧即清"，
+// shown 用于保证这类闪光至少被 render 看到一次再出队。
+struct FlashCue {
+    RgbColor color;
+    int elapsed_ms;
+    int duration_ms;
+    bool shown;
+};
+
+inline FlashCue MakeFlashCue(const std::string &color_text, int duration_ms) {
+    RgbColor color = {255, 255, 255}; // 非法/空色值回退原作全强度白
+    ParseColor(color_text, color);
+    FlashCue cue = {color, 0, duration_ms > 0 ? duration_ms : 0, false};
+    return cue;
+}
+
+// 仅 type=="flash" 入队；返回是否真的入队，供调用方决定是否需要日志。
+inline bool EnqueueFlashCue(std::vector<FlashCue> &queue, const std::string &type,
+                            const std::string &color_text, int duration_ms) {
+    if (!ShouldRenderFlash(type)) {
+        return false;
+    }
+    queue.push_back(MakeFlashCue(color_text, duration_ms));
+    return true;
+}
+
+// 绘制决策：一帧闪光始终全亮；有时长时线性衰减。
+inline int FlashCueAlpha(const FlashCue &cue) {
+    if (cue.duration_ms <= 0) {
+        return 255;
+    }
+    return FlashAlpha(cue.elapsed_ms, cue.duration_ms);
+}
+
+// 用原始 ms 推进队首；一次调用最多消费一项，后续项不共享剩余时间（串行非叠加）。
+// 返回 true 表示队首本次出队。
+inline bool AdvanceFlashQueue(std::vector<FlashCue> &queue, int delta_ms) {
+    if (queue.empty()) {
+        return false;
+    }
+    FlashCue &front = queue.front();
+    if (front.duration_ms <= 0) {
+        if (front.shown) {
+            queue.erase(queue.begin());
+            return true;
+        }
+        front.shown = true;
+        return false;
+    }
+    const int step = delta_ms > 0 ? delta_ms : 0;
+    const long long next = static_cast<long long>(front.elapsed_ms) + step;
+    front.elapsed_ms = next >= front.duration_ms ? front.duration_ms
+                                                 : static_cast<int>(next);
+    if (front.elapsed_ms >= front.duration_ms) {
+        queue.erase(queue.begin());
+        return true;
+    }
+    return false;
+}
+
+// F1 清屏底色：空串/非法值沿用框架固定底色。
+inline RgbColor FadeBackgroundColor(const std::string &color_text) {
+    const RgbColor fallback = {14, 16, 26};
+    RgbColor parsed = fallback;
+    if (ParseColor(color_text, parsed)) {
+        return parsed;
+    }
+    return fallback;
+}
+
+// timed 节点级累计：与阅读设置的 mPace 互斥，使用未经 text_speed 缩放的 ms。
+// 达阈值返回 true 并把累计清零，调用方每次命中只提交一次 Advance。
+inline bool AdvanceTimedElapsed(int &elapsed_ms, int delta_ms, int threshold_ms) {
+    if (threshold_ms <= 0) {
+        return false;
+    }
+    if (elapsed_ms < 0) {
+        elapsed_ms = 0;
+    }
+    if (delta_ms > 0) {
+        const long long next = static_cast<long long>(elapsed_ms) + delta_ms;
+        elapsed_ms = next >= threshold_ms ? threshold_ms : static_cast<int>(next);
+    }
+    if (elapsed_ms >= threshold_ms) {
+        elapsed_ms = 0;
+        return true;
+    }
+    return false;
 }
 
 } // namespace presentation

@@ -15,11 +15,13 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "core/graph.h"
 #include "platform/platform_backend.h"
 #include "presentation/background_fade.h"
 #include "presentation/reading_pace.h"
+#include "presentation/screen_flash.h"
 #include "presentation/stage.h"
 #include "presentation/typewriter.h"
 
@@ -77,6 +79,10 @@ public:
     // Stage 恢复 + 全显 + 抑制背景过渡的单入口
     bool onAfterRestore(const StepResult &step);
 
+    // 只读演出状态查询（host 侧可断言恢复静默；不暴露可变队列）
+    std::size_t flashQueueSize() const { return mFlashQueue.size(); }
+    bool mapFadeActive() const { return mMapFade.active(); }
+
 private:
     SDL_Renderer *mRen;
     TTF_Font *mFont;
@@ -104,6 +110,13 @@ private:
     std::string mFadeFromAssetId;
     std::string mLastVisualNodeId;
     std::string mBackgroundAssetId;
+    // 地图贴图淡入：节点进入时按 menuMap.fadeMs 启动，恢复时 reset 为完整显示
+    presentation::BackgroundFade mMapFade;
+    std::string mMapFadeAssetId;
+    // 全屏闪光队列：同一节点多条按顺序串行，恢复时清空
+    std::vector<presentation::FlashCue> mFlashQueue;
+    // timed 节点自动推进的原始 ms 累计（与 text_speed 无关）；换节点/恢复清零
+    int mTimedElapsed = 0;
     // 地图回退日志每节点只打一次；换节点 / 重载会话时清空
     std::string mLastMapFallbackNodeId;
 
@@ -113,6 +126,9 @@ private:
     SDL_Texture *textureForAsset(const std::string &asset_id, const char *kind);
     // 以显式 blend + alpha 绘制一层纹理，绘制后恢复原状态
     void drawWithAlpha(SDL_Texture *tex, int alpha);
+    // 带源/目标矩形的同一状态保存版本（地图焦点图淡入用）
+    void drawWithAlpha(SDL_Texture *tex, const SDL_Rect *src, const SDL_Rect *dst,
+                       int alpha);
     // 按视觉节点基线同步背景与过渡；本函数不推进过渡时钟
     void syncNodeVisuals(bool force);
     void renderBackground();
@@ -120,6 +136,8 @@ private:
     void renderCharacters();
     void renderBody();
     void renderChoices();
+    // 闪光盖住画面元素，但必须在 HUD 之前绘制
+    void renderFlash();
     void renderHud();
     void renderEnding();
     void renderError();
