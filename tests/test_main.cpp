@@ -45,6 +45,8 @@
 #include "test_switch_backend_contract.cpp"
 // VnView 平台无关注入契约的单测同样并入本翻译单元
 #include "test_vnview_contract.cpp"
+// 对话框 manifest / 布局换算单测同样并入本翻译单元，不新增 CMake 测试源文件
+#include "test_dialogue_box.cpp"
 // 包校验模块单测同样并入本翻译单元，不新增 CMake 测试源文件
 #include "test_pack_validation.cpp"
 // Fatal 屏无字体诊断显示单测同样并入本翻译单元

@@ -3,6 +3,9 @@
 
 #include <json.hpp>
 
+#include <algorithm>
+#include <cmath>
+
 namespace {
 
 using json = nlohmann::json;
@@ -25,6 +28,86 @@ void ReadOptionalString(const json &obj, const char *key, std::string &out) {
     if (value != nullptr && value->is_string()) {
         out = value->get<std::string>();
     }
+}
+
+// rect 只接受长度 4 的有限数字数组，且宽高必须为正。
+bool ReadRect(const json *value, double &x, double &y, double &w, double &h) {
+    if (value == nullptr || !value->is_array() || value->size() != 4) {
+        return false;
+    }
+    double components[4] = {0.0, 0.0, 0.0, 0.0};
+    std::size_t index = 0;
+    for (json::const_iterator it = value->begin(); it != value->end(); ++it, ++index) {
+        if (!it->is_number()) {
+            return false;
+        }
+        const double number = it->get<double>();
+        if (!std::isfinite(number)) {
+            return false;
+        }
+        components[index] = number;
+    }
+    if (components[2] <= 0.0 || components[3] <= 0.0) {
+        return false;
+    }
+    x = components[0];
+    y = components[1];
+    w = components[2];
+    h = components[3];
+    return true;
+}
+
+// 可选数值：类型不符或非有限时保留默认值，否则钳到 [lo, hi]。
+double ClampNumber(const json *value, double lo, double hi, double fallback) {
+    if (value == nullptr || !value->is_number()) {
+        return fallback;
+    }
+    const double number = value->get<double>();
+    if (!std::isfinite(number)) {
+        return fallback;
+    }
+    return std::max(lo, std::min(hi, number));
+}
+
+int ClampInteger(const json *value, int lo, int hi, int fallback) {
+    if (value == nullptr || !value->is_number()) {
+        return fallback;
+    }
+    const double number = value->get<double>();
+    if (!std::isfinite(number)) {
+        return fallback;
+    }
+    if (number <= lo) {
+        return lo;
+    }
+    if (number >= hi) {
+        return hi;
+    }
+    return static_cast<int>(number);
+}
+
+// dialogue_box 非法（尤其 rect 非法）时保持 out 的默认禁用状态，不影响其它字段。
+void ReadDialogueBox(const json *value, DialogueBoxManifest &out) {
+    if (value == nullptr || !value->is_object()) {
+        return;
+    }
+    DialogueBoxManifest parsed;
+    if (!ReadRect(FindMember(*value, "rect"), parsed.x, parsed.y,
+                  parsed.w, parsed.h)) {
+        return;
+    }
+    parsed.present = true;
+    ReadOptionalString(*value, "color", parsed.color);
+    parsed.opacity =
+        ClampNumber(FindMember(*value, "opacity"), 0.0, 1.0, parsed.opacity);
+    parsed.text_rect_present =
+        ReadRect(FindMember(*value, "text_rect"), parsed.text_x, parsed.text_y,
+                 parsed.text_w, parsed.text_h);
+    parsed.line_height = ClampInteger(FindMember(*value, "line_height"), 8, 96,
+                                      parsed.line_height);
+    parsed.choice_lines = ClampInteger(FindMember(*value, "choice_lines"), 1, 14,
+                                       parsed.choice_lines);
+    out = parsed;
 }
 
 // assets 是 assetId → 相对包根目录路径的映射；非字符串项忽略
@@ -102,6 +185,7 @@ ManifestStatus LoadManifest(const std::string &raw, Manifest &out, std::string &
     }
     ReadAssets(FindMember(doc, "assets"), parsed.assets);
     ReadCredits(FindMember(doc, "credits"), parsed.credits);
+    ReadDialogueBox(FindMember(doc, "dialogue_box"), parsed.dialogue_box);
 
     out = parsed;
     error.clear();

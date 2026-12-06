@@ -17,6 +17,25 @@ struct CreditLine {
     std::string name;
 };
 
+// 全局对话框配置：坐标均为 0..1 归一化值（相对 1280×720），颜色只保存原始字符串，
+// 由表现层负责解析，避免 manifest 反向依赖 presentation。
+struct DialogueBoxManifest {
+    bool present = false;
+    double x = 0.0;
+    double y = 0.0;
+    double w = 0.0;
+    double h = 0.0;
+    std::string color;
+    double opacity = 1.0;
+    double text_x = 0.0;
+    double text_y = 0.0;
+    double text_w = 0.0;
+    double text_h = 0.0;
+    bool text_rect_present = false;
+    int line_height = 40;
+    int choice_lines = -1; // 负数表示未声明，布局层按 min(body_lines, 2) 推导
+};
+
 struct Manifest {
     int format_version = 0;
     std::string title;
@@ -28,6 +47,7 @@ struct Manifest {
     std::string boot = "menu";
     std::map<std::string, std::string> assets;
     std::vector<CreditLine> credits;
+    DialogueBoxManifest dialogue_box;
 };
 
 // 解析 manifest 文本；失败时 error 写入原因，out 保持不变
