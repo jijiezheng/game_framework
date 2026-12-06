@@ -38,7 +38,9 @@ public:
            presentation::PlayBgmFn play_bgm, void *bgm_context,
            const presentation::ReadingSettings &reading_settings,
            presentation::PlayVoiceFn play_voice = nullptr,
-           void *voice_context = nullptr);
+           void *voice_context = nullptr,
+           presentation::StopSeFn stop_se = nullptr,
+           void *stop_context = nullptr);
     // 旧的 4 参构造保留：日志音频回调 + 默认阅读设置，供既有宿主调用方使用
     VnView(SDL_Renderer *ren, TTF_Font *font,
            ResolveAssetPathFn resolve_asset, void *resolve_context);

@@ -586,7 +586,10 @@ inline MenuMapView parseMenuMap(const json &root) {
     out.focus_asset_id = detail::str(*menu, "focusAssetId");
     out.show_choice_labels = detail::boolean(*menu, "showChoiceLabels", true);
     out.fade_ms = detail::integer(*menu, "fadeMs", 0);
-    if (out.fade_ms < 0) {
+    // detail::integer 的 int 静态转换可能让超大值回绕成负数或大正数：
+    // 两者都视为非法，钳到 0；上限内的值保持原样。
+    const int kMaxFadeMs = 1000000;
+    if (out.fade_ms < 0 || out.fade_ms > kMaxFadeMs) {
         out.fade_ms = 0;
     }
     const json *items = member(*menu, "items");

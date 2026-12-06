@@ -106,6 +106,11 @@ public:
         Mix_PlayChannel(0, chunk, 0);
     }
 
+    virtual void stopAllSe() override {
+        // -1 = 所有未保留 channel；channel 0 专供语音，不受停音影响
+        Mix_HaltChannel(-1);
+    }
+
     virtual const std::string &activeBgmPath() const {
         return active_;
     }

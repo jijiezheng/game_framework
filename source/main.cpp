@@ -235,6 +235,18 @@ void playVoiceCallback(const std::string &asset_id, bool interrupt_previous,
     ctx->backend->audio()->playVoice(path, interrupt_previous);
 }
 
+// 停止全部 SE：只经由 AudioSink 停未保留 channel，语音保留通道不受影响
+void stopSeCallback(void *context) {
+    const AudioCallbackContext *ctx = static_cast<const AudioCallbackContext *>(context);
+    if (ctx == nullptr || ctx->backend == nullptr) {
+        return;
+    }
+    platform::AudioSink *audio = ctx->backend->audio();
+    if (audio != nullptr) {
+        audio->stopAllSe();
+    }
+}
+
 // 系统动作只写输出参数：context 指向 runGame 栈上的 std::string，生命周期覆盖循环。
 void recordSystemAction(const std::string &action, void *context) {
     if (context == nullptr) {
@@ -310,7 +322,8 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
                                                           settings.auto_advance);
     VnView view(renderer, font, resolveAssetPath, &resolve_ctx,
                 playSeCallback, &audio_ctx, playBgmCallback, &audio_ctx,
-                reading_settings, playVoiceCallback, &audio_ctx);
+                reading_settings, playVoiceCallback, &audio_ctx,
+                stopSeCallback, &audio_ctx);
     view.setSystemAction(&recordSystemAction, &system_action);
     platform::AudioSink *audio = backend.audio();
     if (audio != nullptr) {

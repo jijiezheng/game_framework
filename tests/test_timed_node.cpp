@@ -8,7 +8,9 @@
 
 #include "core/graph.h"
 #include "core/machine.h"
+#include "core/manager.h"
 #include "core/types.h"
+#include "presentation/stage.h"
 #include <json.hpp>
 
 namespace {
@@ -62,6 +64,58 @@ Graph MakeChain(const std::string &first_kind, bool add_selectable) {
 
 Graph MakeTimedChain(bool add_selectable = false) {
     return MakeChain("timed", add_selectable);
+}
+
+// 两节点 timed 链：S_TIMED --auto--> S_TIMED2 --auto--> S_END。
+// 两节点各自携带 content，供 Stage 级自动推进 / 恢复抑制用例使用。
+Graph MakeTimedStageChain(const std::string &first_content,
+                          const std::string &second_content) {
+    nlohmann::json doc;
+    doc["version"] = "3.1";
+    doc["entry_node_id"] = "S_TIMED";
+    doc["global_fallback_target_id"] = "S_END";
+
+    nlohmann::json first = nlohmann::json::object();
+    first["id"] = "S_TIMED";
+    first["kind"] = "timed";
+    first["content"] = nlohmann::json::parse(first_content);
+    first["fallback_target_id"] = "S_TIMED2";
+
+    nlohmann::json second = nlohmann::json::object();
+    second["id"] = "S_TIMED2";
+    second["kind"] = "timed";
+    second["content"] = nlohmann::json::parse(second_content);
+    second["fallback_target_id"] = "S_END";
+
+    nlohmann::json terminal = nlohmann::json::object();
+    terminal["id"] = "S_END";
+    terminal["kind"] = "terminal";
+    terminal["ending_id"] = "END_TIMED";
+
+    doc["nodes"] = nlohmann::json::array({first, second, terminal});
+    nlohmann::json e1 = nlohmann::json::object();
+    e1["id"] = "e_1";
+    e1["source_id"] = "S_TIMED";
+    e1["target_id"] = "S_TIMED2";
+    e1["mode"] = "auto";
+    nlohmann::json e2 = nlohmann::json::object();
+    e2["id"] = "e_2";
+    e2["source_id"] = "S_TIMED2";
+    e2["target_id"] = "S_END";
+    e2["mode"] = "auto";
+    doc["edges"] = nlohmann::json::array({e1, e2});
+
+    Graph graph;
+    CHECK(LoadGraph(doc.dump(), graph) == Status::Ok);
+    return graph;
+}
+
+struct StopRecord {
+    int count = 0;
+};
+
+void RecordStopSe(void *context) {
+    ++static_cast<StopRecord *>(context)->count;
 }
 
 } // namespace
@@ -132,4 +186,122 @@ TEST(node_kind_only_set_on_suspend) {
     const StepResult ended = SubmitAdvance(session);
     CHECK(ended.kind == StepResult::Kind::Ended);
     CHECK(ended.node_kind.empty());
+}
+
+TEST(stage_auto_delay_returns_value_for_timed) {
+    Graph graph = MakeTimedStageChain(
+        "{\"dialogue\":{\"text\":\"a\",\"pacing\":{\"autoDelayMs\":500}}}",
+        "{\"dialogue\":{\"text\":\"end\"}}");
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+    CHECK(stage.load(graph));
+    CHECK(stage.nodeId() == "S_TIMED");
+    CHECK(stage.kind() == StepResult::Kind::NeedAdvance);
+    CHECK(stage.autoAdvanceDelayMs() == 500);
+}
+
+TEST(stage_auto_delay_returns_minus_one_for_presentation) {
+    Graph graph = MakeStageGraph(
+        "{\"dialogue\":{\"text\":\"a\",\"pacing\":{\"autoDelayMs\":500}}}");
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+    CHECK(stage.load(graph));
+    CHECK(stage.nodeId() == "S_01");
+    CHECK(stage.autoAdvanceDelayMs() == -1);
+}
+
+TEST(stage_auto_delay_non_positive_returns_minus_one) {
+    Graph zero = MakeTimedStageChain(
+        "{\"dialogue\":{\"text\":\"a\",\"pacing\":{\"autoDelayMs\":0}}}",
+        "{\"dialogue\":{\"text\":\"end\"}}");
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+    CHECK(stage.load(zero));
+    CHECK(stage.autoAdvanceDelayMs() == -1);
+
+    Graph missing = MakeTimedStageChain(
+        "{\"dialogue\":{\"text\":\"a\"}}",
+        "{\"dialogue\":{\"text\":\"end\"}}");
+    Stage stage_missing(StageLayout{100, 14, 5}, FixedMeasure, nullptr,
+                        NoPlay, nullptr);
+    CHECK(stage_missing.load(missing));
+    CHECK(stage_missing.autoAdvanceDelayMs() == -1);
+}
+
+TEST(stage_restore_suppresses_timed_auto) {
+    Graph graph = MakeTimedStageChain(
+        "{\"dialogue\":{\"text\":\"a\\nb\",\"pacing\":{\"autoDelayMs\":500}}}",
+        "{\"dialogue\":{\"text\":\"end\",\"pacing\":{\"autoDelayMs\":700}}}");
+    RoundtripSaveBackend backend;
+    Stage play(StageLayout{100, 1, 1}, FixedMeasure, nullptr, NoPlay, nullptr);
+    CHECK(play.load(graph));
+    CHECK(play.autoAdvanceDelayMs() == 500);
+    CHECK(CommitSlotSave(backend, 4, play.session()) == Status::Ok);
+
+    Stage restored(StageLayout{100, 1, 1}, FixedMeasure, nullptr, NoPlay, nullptr);
+    restored.attach(graph);
+    CHECK(LoadSlotSave(backend, 4, restored.session()) == Status::Ok);
+    const StepResult step = StepUntilSuspendOrEnd(restored.session());
+    CHECK(step.kind == StepResult::Kind::NeedAdvance);
+    CHECK(step.node_kind == "timed");
+    CHECK(restored.onAfterRestore(step));
+    CHECK(restored.timedRestoreSuppressed());
+    CHECK(restored.autoAdvanceDelayMs() == -1);
+}
+
+TEST(stage_restore_suppression_released_after_advance) {
+    Graph graph = MakeTimedStageChain(
+        "{\"dialogue\":{\"text\":\"a\\nb\",\"pacing\":{\"autoDelayMs\":500}}}",
+        "{\"dialogue\":{\"text\":\"end\",\"pacing\":{\"autoDelayMs\":700}}}");
+    RoundtripSaveBackend backend;
+    Stage play(StageLayout{100, 1, 1}, FixedMeasure, nullptr, NoPlay, nullptr);
+    CHECK(play.load(graph));
+    CHECK(CommitSlotSave(backend, 5, play.session()) == Status::Ok);
+
+    Stage restored(StageLayout{100, 1, 1}, FixedMeasure, nullptr, NoPlay, nullptr);
+    restored.attach(graph);
+    CHECK(LoadSlotSave(backend, 5, restored.session()) == Status::Ok);
+    const StepResult step = StepUntilSuspendOrEnd(restored.session());
+    CHECK(restored.onAfterRestore(step));
+    CHECK(restored.timedRestoreSuppressed());
+
+    // 非末页只翻页，不解除抑制
+    CHECK(restored.handle(StageInput::Advance));
+    CHECK(restored.nodeId() == "S_TIMED");
+    CHECK(restored.timedRestoreSuppressed());
+    CHECK(restored.autoAdvanceDelayMs() == -1);
+
+    // 末页再推进核心到下一节点：applyStep 清除抑制，新的 timed 节点恢复自动推进
+    CHECK(restored.handle(StageInput::Advance));
+    CHECK(restored.nodeId() == "S_TIMED2");
+    CHECK(!restored.timedRestoreSuppressed());
+    CHECK(restored.autoAdvanceDelayMs() == 700);
+}
+
+TEST(stage_stop_se_on_enter_calls_once) {
+    Graph graph = MakeStageGraph(
+        "{\"scene\":{\"stopSeOnEnter\":true},\"dialogue\":{\"text\":\"a\"}}");
+    StopRecord stops;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr,
+                nullptr, nullptr, nullptr, nullptr, RecordStopSe, &stops);
+    CHECK(stage.load(graph));
+    CHECK(stops.count == 1);
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stops.count == 1); // 下一节点未声明 stopSeOnEnter
+}
+
+TEST(stage_stop_se_not_called_on_restore) {
+    Graph graph = MakeStageGraph(
+        "{\"scene\":{\"stopSeOnEnter\":true},\"dialogue\":{\"text\":\"a\"}}");
+    RoundtripSaveBackend backend;
+    Stage play(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+    CHECK(play.load(graph));
+    CHECK(CommitSlotSave(backend, 6, play.session()) == Status::Ok);
+
+    StopRecord stops;
+    Stage restored(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr,
+                   nullptr, nullptr, nullptr, nullptr, RecordStopSe, &stops);
+    restored.attach(graph);
+    CHECK(LoadSlotSave(backend, 6, restored.session()) == Status::Ok);
+    const StepResult step = StepUntilSuspendOrEnd(restored.session());
+    CHECK(step.kind == StepResult::Kind::NeedAdvance);
+    CHECK(restored.onAfterRestore(step));
+    CHECK(stops.count == 0);
 }

@@ -28,6 +28,9 @@ struct SeCue {
 // 回调签名：asset_id、音量、调用方上下文。禁止抛异常，返回 void。
 typedef void (*PlaySeFn)(const std::string &, double, void *);
 
+// 停播全部 SE 的回调签名：只带调用方上下文（语音保留通道不受影响）。
+typedef void (*StopSeFn)(void *);
+
 class TypewriterCueDispatcher {
 public:
     TypewriterCueDispatcher()

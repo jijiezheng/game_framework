@@ -133,3 +133,20 @@ TEST(parse_scene_stop_se_on_enter) {
     doc["scene"]["stopSeOnEnter"] = "true";
     CHECK(!presentation::parseContent(doc.dump()).scene.stop_se_on_enter);
 }
+
+TEST(parse_menu_map_fade_ms_clamps_oversized) {
+    nlohmann::json doc;
+    doc["menuMap"]["mapAssetId"] = "map";
+
+    // 超过 int 的正数经 detail::integer 静态转换后可能回绕为负数或大正数：
+    // 两者都必须钳到 0，不能把超大时长交给渲染层。
+    doc["menuMap"]["fadeMs"] = 1000000000000LL;
+    CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 0);
+    doc["menuMap"]["fadeMs"] = 4294967296LL + 2000000LL;
+    CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 0);
+
+    doc["menuMap"]["fadeMs"] = 1000001;
+    CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 0);
+    doc["menuMap"]["fadeMs"] = 1000000;
+    CHECK(presentation::parseContent(doc.dump()).menu_map.fade_ms == 1000000);
+}

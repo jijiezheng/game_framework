@@ -70,14 +70,15 @@ VnView::VnView(void *ren, void *font,
                presentation::PlaySeFn play_se, void *se_context,
                presentation::PlayBgmFn play_bgm, void *bgm_context,
                const presentation::ReadingSettings &reading_settings,
-               presentation::PlayVoiceFn play_voice, void *voice_context)
+               presentation::PlayVoiceFn play_voice, void *voice_context,
+               presentation::StopSeFn stop_se, void *stop_context)
     : mRen(static_cast<SDL_Renderer *>(ren)),
       mFont(static_cast<TTF_Font *>(font)),
       mPace(reading_settings),
       mStage(presentation::StageLayout(kTextW, kBodyLines, kChoiceBodyLines),
              measureText, static_cast<TTF_Font *>(font),
              play_se, se_context, play_bgm, bgm_context,
-             play_voice, voice_context),
+             play_voice, voice_context, stop_se, stop_context),
       mResolveAsset(resolve_asset),
       mResolveContext(resolve_context) {
 }
