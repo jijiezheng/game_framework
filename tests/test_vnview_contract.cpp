@@ -60,6 +60,19 @@ bool contains(const std::string &text, const char *needle) {
     return text.find(needle) != std::string::npos;
 }
 
+// 取 VnView 成员函数体到下一个顶层成员函数定义之前。
+// 不能用 substr(fn) 一直延伸到文件尾：那样后续函数的同名片段会造成假通过。
+std::string memberBody(const std::string &source, const char *signature) {
+    const std::string::size_type begin = source.find(signature);
+    if (begin == std::string::npos) {
+        return std::string();
+    }
+    const std::string::size_type next = source.find("\nvoid VnView::", begin + 1);
+    const std::string::size_type end =
+        next == std::string::npos ? source.size() : next;
+    return source.substr(begin, end - begin);
+}
+
 // 与 VnView 新增回调同形的函数指针：验证 action 字符串与 void* 上下文不丢位。
 typedef void (*TestSystemActionFn)(const std::string &action, void *context);
 
@@ -337,21 +350,75 @@ TEST(vnview_uses_configured_dialogue_box_layout) {
     CHECK(contains(source, "mDialogueBox.enabled"));
     CHECK(contains(source, "mDialogueBox.text_x"));
     CHECK(contains(source, "mDialogueBox.line_height"));
+    const std::string render = memberBody(source, "void VnView::render()");
+    CHECK(!render.empty());
+    const std::string::size_type bg = render.find("renderBackground();");
+    const std::string::size_type cg = render.find("renderCg();");
+    const std::string::size_type ch = render.find("renderCharacters();");
+    const std::string::size_type box = render.find("renderDialogueBox();");
+    const std::string::size_type body = render.find("renderBody();");
+    const std::string::size_type choices = render.find("renderChoices();");
+    CHECK(bg != std::string::npos);
+    CHECK(cg != std::string::npos);
+    CHECK(ch != std::string::npos);
+    CHECK(box != std::string::npos);
+    CHECK(body != std::string::npos);
+    CHECK(choices != std::string::npos);
+    CHECK(bg < cg && cg < ch && ch < box && box < body && body < choices);
 }
 
 TEST(vnview_dialogue_box_draws_only_with_text) {
     // LOGO / 菜单等无正文节点不得出现底框：gate 必须在填充之前早退。
     const std::string source = readSource("source/vnview.cpp");
-    const std::string::size_type fn = source.find("void VnView::renderDialogueBox()");
-    CHECK(fn != std::string::npos);
-    // 缺失时不能 substr(npos)：异常关闭的构建会直接 fail-fast，吞掉后续测试结果。
     const std::string body =
-        fn == std::string::npos ? std::string() : source.substr(fn);
+        memberBody(source, "void VnView::renderDialogueBox()");
+    CHECK(!body.empty());
     const std::string::size_type gate = body.find("content.dialogue.text.empty()");
     const std::string::size_type fill = body.find("SDL_RenderFillRect");
     CHECK(gate != std::string::npos);
     CHECK(fill != std::string::npos);
     CHECK(gate < fill);
+}
+
+TEST(vnview_dialogue_box_restores_sdl_state) {
+    // 框体绘制必须保存/恢复 blend 与 draw color，不污染后续正文 / 选项 / HUD。
+    const std::string source = readSource("source/vnview.cpp");
+    const std::string body =
+        memberBody(source, "void VnView::renderDialogueBox()");
+    CHECK(!body.empty());
+    const std::string::size_type get_blend = body.find("SDL_GetRenderDrawBlendMode");
+    const std::string::size_type get_color = body.find("SDL_GetRenderDrawColor");
+    const std::string::size_type fill = body.find("SDL_RenderFillRect");
+    const std::string::size_type put_blend =
+        body.find("SDL_SetRenderDrawBlendMode(mRen, old_blend)");
+    const std::string::size_type put_color =
+        body.find("SDL_SetRenderDrawColor(mRen, old_r, old_g, old_b, old_a)");
+    CHECK(get_blend != std::string::npos);
+    CHECK(get_color != std::string::npos);
+    CHECK(fill != std::string::npos);
+    CHECK(put_blend != std::string::npos);
+    CHECK(put_color != std::string::npos);
+    CHECK(get_blend < fill && get_color < fill);
+    CHECK(fill < put_blend && fill < put_color);
+}
+
+TEST(vnview_choice_panel_uses_configured_box) {
+    // list 面板在配置对话框时上移到正文上方，未配置时仍走旧的底部常量。
+    const std::string source = readSource("source/vnview.cpp");
+    const std::string body = memberBody(source, "void VnView::renderChoices()");
+    CHECK(!body.empty());
+    CHECK(contains(body, "presentation::ChoicePanelY"));
+    CHECK(contains(body, "mDialogueBox.enabled"));
+    CHECK(contains(body, "mDialogueBox.text_y"));
+    CHECK(contains(body, "kScreenH - kChoiceBottom - panel_h"));
+}
+
+TEST(main_wires_dialogue_box_layout) {
+    // main 必须把包级配置换算后注入 VnView。
+    const std::string source = readSource("source/main.cpp");
+    CHECK(contains(source, "#include \"presentation/dialogue_box.h\""));
+    CHECK(contains(source, "BuildDialogueBoxLayout(pack.manifest.dialogue_box, 1280, 720)"));
+    CHECK(contains(source, "stopSeCallback, &audio_ctx, dialogue_box)"));
 }
 
 TEST(vnview_legacy_layout_unchanged) {

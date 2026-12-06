@@ -72,6 +72,16 @@ inline bool validQuad(double x, double y, double w, double h) {
 
 } // namespace dialogue_box_detail
 
+// NeedChoice 列表面板的 y：放在文字区上方并留 8px 间距，整体钳进屏幕。
+// 与行高 / 行数无关，纯函数便于 host 单测覆盖；未配置对话框时 VnView 走旧的底部常量。
+inline int ChoicePanelY(int text_y, int panel_h, int screen_h) {
+    const long long desired =
+        static_cast<long long>(text_y) - 8 - static_cast<long long>(panel_h);
+    const long long hi =
+        std::max(8LL, static_cast<long long>(screen_h) - 8 - static_cast<long long>(panel_h));
+    return dialogue_box_detail::clampToInt(std::max(8LL, std::min(desired, hi)));
+}
+
 // 把 manifest 的对话框配置换算成整数像素布局。
 // 禁用、非法矩形或非法屏幕尺寸一律返回全 0 布局，调用方据此走旧路径。
 inline DialogueBoxLayout BuildDialogueBoxLayout(const DialogueBoxManifest &src,
@@ -110,6 +120,10 @@ inline DialogueBoxLayout BuildDialogueBoxLayout(const DialogueBoxManifest &src,
         ty = py + 16;
         tw = std::max(0LL, pw - 48);
         th = std::max(0LL, ph - 32);
+    }
+    // 映射后文字区非正宽/高：Stage 会退化成每页一个字符，整项禁用走旧路径。
+    if (tw <= 0 || th <= 0) {
+        return out;
     }
 
     double opacity = src.opacity;

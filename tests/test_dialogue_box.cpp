@@ -104,10 +104,18 @@ TEST(manifest_dialogue_box_invalid_text_rect_disables) {
     // 声明了 text_rect 但非法 → 整个 dialogue_box 视为未声明，不做内缩推导。
     const char *bad_text_rects[] = {
         R"json([0,0,1])json",
+        R"json([0,0,1,1,1])json",
         R"json([0,0,0,1])json",
         R"json([0,0,1,-1])json",
         R"json([0,0,1.2,1])json",
+        R"json([0,0,1,1.2])json",
+        R"json([-0.1,0,1,1])json",
+        R"json([0,-0.1,1,1])json",
+        R"json([0,1.2,1,1])json",
         R"json(["nan",0,1,1])json",
+        R"json([0,"inf",1,1])json",
+        R"json([0,0,null,1])json",
+        R"json([0,0,1,"nan"])json",
         R"json("bad")json",
     };
     for (std::size_t i = 0;
@@ -236,6 +244,54 @@ TEST(dialogue_box_layout_min_one_line) {
     CHECK(layout.text_h == 7);
     CHECK(layout.body_lines >= 1);
     CHECK(layout.choice_lines == std::min(layout.body_lines, 2));
+}
+
+TEST(dialogue_box_layout_zero_mapped_text_disables) {
+    // 映射后 text_w/text_h 非正必须整项禁用，否则 Stage 每页只剩一个字符。
+    DialogueBoxManifest explicit_zero;
+    explicit_zero.present = true;
+    explicit_zero.x = 0.0;
+    explicit_zero.y = 0.0;
+    explicit_zero.w = 1.0;
+    explicit_zero.h = 1.0;
+    explicit_zero.text_rect_present = true;
+    explicit_zero.text_x = 0.0;
+    explicit_zero.text_y = 0.0;
+    explicit_zero.text_w = 0.00001; // 1280*0.00001 四舍五入为 0
+    explicit_zero.text_h = 1.0;
+    const presentation::DialogueBoxLayout zero_w =
+        presentation::BuildDialogueBoxLayout(explicit_zero, 1280, 720);
+    CHECK(!zero_w.enabled);
+    CHECK(zero_w.x == 0 && zero_w.y == 0 && zero_w.w == 0 && zero_w.h == 0);
+    CHECK(zero_w.text_x == 0 && zero_w.text_y == 0);
+    CHECK(zero_w.text_w == 0 && zero_w.text_h == 0);
+
+    explicit_zero.text_w = 1.0;
+    explicit_zero.text_h = 0.00001; // 720*0.00001 四舍五入为 0
+    const presentation::DialogueBoxLayout zero_h =
+        presentation::BuildDialogueBoxLayout(explicit_zero, 1280, 720);
+    CHECK(!zero_h.enabled);
+    CHECK(zero_h.text_w == 0 && zero_h.text_h == 0);
+
+    // 推导路径：框体映射后才 13px 宽，内缩 48 后 text_w = 0。
+    DialogueBoxManifest derived_zero;
+    derived_zero.present = true;
+    derived_zero.x = 0.0;
+    derived_zero.y = 0.0;
+    derived_zero.w = 0.01; // 1280*0.01 -> 13
+    derived_zero.h = 1.0;
+    const presentation::DialogueBoxLayout derived =
+        presentation::BuildDialogueBoxLayout(derived_zero, 1280, 720);
+    CHECK(!derived.enabled);
+    CHECK(derived.text_w == 0 && derived.text_h == 0);
+}
+
+TEST(dialogue_box_choice_panel_y_above_text) {
+    // 面板位于正文上方并留 8px；上下越界都钳进屏幕。
+    CHECK(presentation::ChoicePanelY(568, 120, 720) == 440);
+    CHECK(presentation::ChoicePanelY(0, 120, 720) == 8);
+    CHECK(presentation::ChoicePanelY(720, 120, 720) == 592);
+    CHECK(presentation::ChoicePanelY(100, 800, 720) == 8);
 }
 
 TEST(dialogue_box_layout_color_fallback) {

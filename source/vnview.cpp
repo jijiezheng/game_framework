@@ -761,7 +761,11 @@ void VnView::renderChoices() {
 
     const int n = static_cast<int>(choices.size());
     const int panel_h = n * kChoiceRowH + kChoicePadY * 2;
-    const int panel_y = kScreenH - kChoiceBottom - panel_h;
+    // 配置对话框时选项面板移到正文上方，避免覆盖 NeedChoice 的正文；
+    // 未配置时保持旧的底部布局，老包逐像素不变。
+    const int panel_y = mDialogueBox.enabled
+                            ? presentation::ChoicePanelY(mDialogueBox.text_y, panel_h, kScreenH)
+                            : kScreenH - kChoiceBottom - panel_h;
 
     SDL_SetRenderDrawBlendMode(mRen, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(mRen, 10, 12, 24, 205);

@@ -86,10 +86,10 @@
 | `color` | string | 填充色，支持 `#RRGGBB` / `rgb(r,g,b)`；非法或缺失 → 框架固定深蓝 `(14,16,26)`。manifest 只保存原始字符串，转换在表现层完成，避免 manifest 反向依赖表现层 |
 | `opacity` | `[0,1]` | 越界钳位；非数字 / 非有限 / 缺失 → `1.0`。最终 alpha 为 `round(opacity*255)` |
 | `text_rect` | `[x,y,w,h]` | 与 `rect` 同样的有限 / `0..1` / 正宽高校验。缺失时由 `rect` 内缩 24×16 像素推导；**声明了但非法 → `dialogue_box` 整项视为未声明**（不是只丢弃文字区） |
-| `line_height` | integer | 正文行高像素，整数 `8..96`；非整数 / 越界 / 非有限 / 缺失 → `40` |
-| `choice_lines` | integer | `NeedChoice` 节点正文行数，整数 `1..14`；非整数 / 越界 / 非有限 / 缺失 → `min(body_lines, 2)` |
+| `line_height` | integer | 正文行高像素，整数 `8..96`；数值向零截断为整数后钳到 `8..96`（如 `35.9`→`35`、`2`→`8`、`999`→`96`）；非数字 / 非有限 / 缺失 → `40` |
+| `choice_lines` | integer | `NeedChoice` 节点正文行数，整数 `1..14`；数值向零截断为整数后钳到 `1..14`（如 `2.9`→`2`、`0`→`1`、`99`→`14`）；非数字 / 非有限 / 缺失 → `min(body_lines, 2)` |
 
-示例（复刻原作坐标，设计稿数值可直接复制）：
+示例（复刻原作坐标；复制的是下列已换算到 1280×720 的**归一化数值**，不是 1024×768 原作像素）：
 
 ```json
 "dialogue_box": {
@@ -102,7 +102,7 @@
 }
 ```
 
-运行时行为（表现层版本约定）：`VnView` 以 1280×720 把归一化矩形先乘屏幕尺寸再 `llround` 换算为整数像素；`body_lines = max(1, floor(text_h / line_height))`。绘制顺序为 背景 → CG → 立绘 → **对话框填充** → 正文 → 选项，框体覆盖立绘底部；仅当前节点 `dialogue.text` 非空时绘制框体，LOGO / 菜单等无正文节点不出现底框。正文起点为 `text_rect` 左上圆整坐标、行距为 `line_height`，页大小仍由 Stage 唯一提供。
+运行时行为（表现层版本约定）：`VnView` 以 1280×720 把归一化矩形先乘屏幕尺寸再 `llround` 换算为整数像素；映射后文字区宽或高非正时整项禁用（否则 Stage 会退化为每页一个字符）。`body_lines = max(1, floor(text_h / line_height))`。绘制顺序为 背景 → CG → 立绘 → **对话框填充** → 正文 → 选项，框体覆盖立绘底部；仅当前节点 `dialogue.text` 非空时绘制框体，LOGO / 菜单等无正文节点不出现底框。正文起点为 `text_rect` 左上圆整坐标、行距为 `line_height`，页大小仍由 Stage 唯一提供。`NeedChoice` 的 list 面板用纯函数 `ChoicePanelY(text_y, panel_h, screen_h)` 放在正文上方（`text_y - 8 - panel_h`，钳到 `[8, max(8, screen_h - 8 - panel_h)]`），不遮挡正文；未配置时保持旧的底部面板。贴图菜单不受影响。
 
 **非目标**：不做逐节点开关 / 覆盖，不渲染说话人姓名，不新增贴图框资源字段（原作为纯色填充）。像素正确性由 Switch 真机验收（见 `docs/switch-verification-checklist.md` §7b）。
 
