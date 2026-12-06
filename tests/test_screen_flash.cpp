@@ -439,6 +439,10 @@ TEST(fade_clear_color_crossfade_ignores_transition_color) {
     CHECK(presentation::FadeClearColor("fadein", "") == MakeRgb(14, 16, 26));
     CHECK(presentation::FadeClearColor("crossfade", "#FFFFFF") == MakeRgb(14, 16, 26));
     CHECK(presentation::FadeClearColor("unknown", "#010203") == MakeRgb(1, 2, 3));
+    // FadeThrough 回归锁：配置色优先，非法/空值回退固定底色。
+    CHECK(presentation::FadeClearColor("fadethrough", "#FFFFFF") == MakeRgb(255, 255, 255));
+    CHECK(presentation::FadeClearColor("fadethrough", "") == MakeRgb(14, 16, 26));
+    CHECK(presentation::FadeClearColor("fadethrough", "bad") == MakeRgb(14, 16, 26));
 }
 
 TEST(map_fade_start_requires_map_choice_shape) {

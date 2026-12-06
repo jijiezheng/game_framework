@@ -8,7 +8,7 @@
 
 namespace presentation {
 
-enum class FadeKind { None, FadeIn, CrossFade };
+enum class FadeKind { None, FadeIn, CrossFade, FadeThrough };
 
 inline FadeKind parseFadeKind(const std::string &type) {
     if (type == "crossfade") {
@@ -16,6 +16,9 @@ inline FadeKind parseFadeKind(const std::string &type) {
     }
     if (type == "fade" || type == "fadein") {
         return FadeKind::FadeIn;
+    }
+    if (type == "fadethrough") {
+        return FadeKind::FadeThrough;
     }
     return FadeKind::None;
 }
@@ -59,14 +62,33 @@ public:
         if (duration_ms_ <= 0) {
             return 255;
         }
-        const long long raw = static_cast<long long>(elapsed_ms_) * 255 / duration_ms_;
-        if (raw < 0) {
-            return 0;
+        return clampAlpha(static_cast<long long>(elapsed_ms_) * 255 / duration_ms_);
+    }
+
+    // FadeThrough 前半（旧图淡出）判定：duration<=1 时前半为空，恒 false。
+    bool isThroughOutPhase() const {
+        return kind_ == FadeKind::FadeThrough && duration_ms_ > 1 &&
+               elapsed_ms_ < duration_ms_ / 2;
+    }
+
+    // FadeThrough 当前段应绘制的 alpha。两段衔接帧由 isThroughOutPhase() 统一
+    // 判定，避免中点处 phase 与本函数选用不同公式而画错纹理。
+    int throughAlpha() const {
+        if (kind_ != FadeKind::FadeThrough || duration_ms_ <= 0) {
+            return alpha();
         }
-        if (raw > 255) {
-            return 255;
+        if (duration_ms_ == 1) {
+            // 前半为空：纯淡入，该分支无除法，clamp 保证 [0,255]。
+            return clampAlpha(static_cast<long long>(elapsed_ms_) * 255);
         }
-        return static_cast<int>(raw);
+        const long long half = duration_ms_ / 2;
+        if (isThroughOutPhase()) {
+            // 淡出段 [0, half)：255 -> >0；half>=1 无除零。
+            return clampAlpha(255 - static_cast<long long>(elapsed_ms_) * 255 / half);
+        }
+        // 淡入段 [half, duration]：0 -> 255；duration-half>=1 无除零。
+        return clampAlpha((static_cast<long long>(elapsed_ms_) - half) * 255 /
+                          (static_cast<long long>(duration_ms_) - half));
     }
 
     int durationMs() const { return duration_ms_; }
@@ -76,6 +98,16 @@ public:
     }
 
 private:
+    static int clampAlpha(long long raw) {
+        if (raw < 0) {
+            return 0;
+        }
+        if (raw > 255) {
+            return 255;
+        }
+        return static_cast<int>(raw);
+    }
+
     FadeKind kind_;
     int duration_ms_;
     int elapsed_ms_;

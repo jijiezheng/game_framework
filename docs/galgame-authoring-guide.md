@@ -356,9 +356,9 @@ id 只要全局唯一即可，但**保持可读性**对排查兜底链、死端�
 
 **assetId 必须注册**：立绘与 CG 的 `assetId` 都要写进 `manifest.assets`，框架**不按目录猜路径**。立绘取角色声明的 `appearanceId`（为空则取 `actorId`），CG 取快照字段 `cg_asset_id`。未注册、解析失败或纹理加载失败时静默跳过绘制并写日志，正文照常显示。
 
-**背景 transition（M7a 已交付）**：写在 `content.scene.background.transition`，形如 `{ "type": "crossfade", "durationMs": 400 }`。
+**背景 transition（M7a 已交付，`fadethrough` 为本轮新增）**：写在 `content.scene.background.transition`，形如 `{ "type": "crossfade", "durationMs": 400 }`；也可写 `{ "type": "fadethrough", "durationMs": 500, "color": "#FFFFFF" }`（见 §13.9.6，该 500ms 示例匹配启动链 `autoDelayMs`，非 timed 节点可加大）。
 
-- `transition.type`：`crossfade` 为新背景与旧背景交叉淡化；`fade` / `fadein` 为从底色淡入新背景；其它取值（含缺省）一律瞬切。
+- `transition.type`：`crossfade` 为新背景与旧背景交叉淡化；`fade` / `fadein` 为从底色淡入新背景；`fadethrough` 为旧图先淡出到 `color` 纯色、再从该纯色淡入新图，两段各占一半（`half = durationMs/2`，见 §13.9.6）；其它取值（含缺省）一律瞬切。
 - `transition.durationMs` 是**绝对毫秒**，`<=0` 等同瞬切；过渡只影响背景绘制，不阻塞正文与输入。
 - 背景 `assetId` 为空表示淡出到底色（底色由表现层清屏色提供），不加载纹理。
 - 过渡只在**节点切换且 `assetId` 实际变化**时触发；同一节点内重复配置不重放。读档 / 回溯的恢复路径会重置淡入状态（§12.3），**不重放历史过渡**。
@@ -859,7 +859,7 @@ M3 的 BGM / SE 播放回调都只打日志（假回调），不接 `Mix_PlayMus
 | CG 绘制 | 快照 `cg_asset_id` 非空时全屏铺满，复用纹理缓存与负缓存 |
 | 语音播放 | `content.audio.voice` 经 `PlayVoiceFn` → `main` → `AudioSink::playVoice` 播放，只支持 WAV，复用 SE 音量，支持打断；恢复路径静默（§4.3） |
 | BGM / SE 播放 | M5 已交付：Switch 后端经 SDL_mixer 播放真实 BGM / SE（§14） |
-| 淡入 / 背景 transition | M7a 已交付：`crossfade` 新旧交叉淡化，`fade` / `fadein` 从底色淡入，未知类型或 `durationMs <= 0` 瞬切；只在节点切换且 `assetId` 变化时触发，读档 / 回溯由 `VnView::onAfterRestore()` 抑制重放（§4.1） |
+| 淡入 / 背景 transition | M7a 已交付：`crossfade` 新旧交叉淡化，`fade` / `fadein` 从底色淡入，`fadethrough` 旧图淡出到 `color` 纯色再淡入新图（两段各 `durationMs/2`，本轮新增，§13.9.6），未知类型或 `durationMs <= 0` 瞬切；只在节点切换且 `assetId` 变化时触发，读档 / 回溯由 `VnView::onAfterRestore()` 抑制重放（§4.1） |
 
 **仍未实现（归 M7）**
 
@@ -870,7 +870,7 @@ M3 的 BGM / SE 播放回调都只打日志（假回调），不接 `Mix_PlayMus
 
 ### 12.5 当前测试规模
 
-§11 末尾"预期 140 个用例"是 M2 阶段的历史描述，保留原文不改。M3 加入快照、BGM 回调与静默恢复断言后，host 测试现共 **247 个用例、0 失败**（含 1 个存档读取端到端用例：写槽位 → attach → 读档 → 续播 → 静默恢复，验证读档不重播语音/SE/BGM；1 个字体覆盖用例；2 个解耦路径解析用例）；Switch 默认包与样例包均构建通过。默认构建的 nro 不含游戏数据（romfs 仅 `.gitkeep`）：游戏包通过运行时探测 `sdmc:/game_dev/packs/index.json` 从 SD 卡加载，换游戏无需重编框架。
+§11 末尾"预期 140 个用例"是 M2 阶段的历史描述，保留原文不改。M3 加入快照、BGM 回调与静默恢复断言后，host 测试现共 **382 个用例、0 失败**（含 1 个存档读取端到端用例：写槽位 → attach → 读档 → 续播 → 静默恢复，验证读档不重播语音/SE/BGM；1 个字体覆盖用例；2 个解耦路径解析用例）；Switch 默认包与样例包均构建通过。默认构建的 nro 不含游戏数据（romfs 仅 `.gitkeep`）：游戏包通过运行时探测 `sdmc:/game_dev/packs/index.json` 从 SD 卡加载，换游戏无需重编框架。
 
 ---
 
@@ -991,7 +991,7 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 - 未声明 `cursorSe` 或 `assetId` 为空时不播放、不报错；`cursorSe` 不是对象时按未声明处理。特别注意：必须写在 `interaction` 内——裸写在 `content` 根不带 `interaction` 包装不会生效。
 - `cursorSe` 属表现层版本约定，核心不解析、`content` 原样透传，不提升 `format_version`。
 
-### 13.9 启动链演出能力（timed / flash / 底色 / 贴图淡入 / 停 SE）
+### 13.9 启动链演出能力（timed / flash / 底色 / fadethrough / 贴图淡入 / 停 SE）
 
 本节汇总一组演出约定，用于表达「白闪 → LOGO → 白闪 → TITLE 停 500ms → 菜单贴图淡入 → 挂起」这类启动链。其中 `kind: "timed"` 是**核心节点类型**（由加载器解析并参与节点分派），其余字段写在节点 `content` 内、核心只把 `content` 当不透明字符串透传；两者均不改变 `format_version`（仍为 `1`），存档字段不变。这里描述的是**方向键 / 定时驱动**的演出能力：选项焦点仍由 ↑/↓ 切换、A 确认，框架没有鼠标悬停输入；`screenEffects` 不承诺 `after_ms` / `at_char` 等延迟语义。
 
@@ -1022,7 +1022,7 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 
 - `color` 可选字符串，支持 `#RRGGBB` 与 `rgb(r,g,b)`（分量允许空白 / 正负号，最终钳到 `0..255`）。
 - 空串、非法格式、非字符串一律回退框架固定底色 `RGB(14,16,26)`；不 Fatal。
-- `FadeIn` 分支与静态背景清屏使用该底色；`CrossFade` **不消费** `color`（两图交叉覆盖全屏，仍用固定底色）。
+- `FadeIn` 分支与静态背景清屏使用该底色；`FadeThrough` 也用该色作为两段之间的纯色衔接色（§13.9.6）；`CrossFade` **不消费** `color`（两图交叉覆盖全屏，仍用固定底色）。
 - 这是"从某色底淡入"，与下一节"全屏闪光"是两种不同效果；同节点同时声明白底和白闪会叠加，由包作者避免语义重复，框架不检测冲突。
 
 #### 13.9.3 全屏闪光 `scene.screenEffects[]`
@@ -1056,7 +1056,23 @@ M4 在剧情循环之外加了一层平台无关的 `shell::Shell` 状态机，�
 - 只在正常节点进入路径调用一次；读档 / 回溯恢复路径**不调用**。
 - 这是表现层回调，不在 core effect 白名单里，也不改 `format_version`。
 
-> 上述纯函数（颜色解析、alpha、淡入时长钳制、定时决策）与状态查询已有 host 单测覆盖；全屏闪光的实际颜色、淡入观感和停音听感必须在 Switch 真机按 `docs/switch-verification-checklist.md` §7a.9–7a.14 人工确认。
+#### 13.9.6 淡出到纯色再淡入 `transition.type: "fadethrough"`
+
+```json
+{ "type": "fadethrough", "durationMs": 500, "color": "#FFFFFF" }
+```
+
+用于表达「旧图平滑淡出为纯色、再从纯色平滑淡入新图」的两段连续过渡（原作 LOGO → TITLE01 观感）。示例取 500ms 以匹配启动链 `timed` 节点的 `autoDelayMs`；非 timed 节点可按需加大。写在 §4.1 的 `content.scene.background.transition` 中：
+
+- 单个 `durationMs` 表示两段**总时长**，前后各占一半：`half = durationMs/2`。前半 `[0, half)` 只画旧图，alpha 从 255 线性降到 >0，露出 `color` 纯色；后半 `[half, durationMs]` 只画新图，alpha 从 0 线性升到 255，从纯色淡出。中点一帧背景层为纯色，两段衔接无瞬切帧。
+- `color` 复用 §13.9.2 的 `scene.background.transition.color`（不新增字段）：支持 `#RRGGBB` 与 `rgb(r,g,b)`；**缺省 / 非法 / 非字符串一律回退框架固定底色 `RGB(14,16,26)`**，不 Fatal。
+- **只作用于背景层**：过渡期间上层正文 / CG / 立绘 / 选项 / HUD 照常绘制、不受影响（这是背景 transition 的既有边界，不是缺陷）。启动链 LOGO → TITLE01 场景这些上层元素为空，故视觉上接近全屏纯色。
+- `durationMs <= 0`：瞬切（与既有类型一致）；`durationMs == 1`：前半为空、全程走淡入；奇数 `durationMs`：前半取 `durationMs/2` 向下取整、后半取其补，两段总时长精确等于 `durationMs`，无除零。
+- **时序约束（包侧）**：`timed` 节点按原始毫秒自动推进（§13.9.1）。若本过渡配置时长超过该节点 `autoDelayMs`（如 500ms），节点会在过渡未完成时自动切走、打断过渡；包作者须保证 `durationMs <= autoDelayMs`，框架不改此行为。
+- **读档 / 回溯恢复静默**：与既有过渡一致，由 `VnView::onAfterRestore()` 重置淡入状态，恢复时**不重放**过渡，背景直接显示为当前节点图片。
+- 启用本类型后请移除同一节点表达"白闪"的 `scene.screenEffects` flash（§13.9.3），避免两种效果叠加；框架不检测冲突。
+
+> 上述纯函数（颜色解析、alpha、淡入时长钳制、定时决策）与状态查询已有 host 单测覆盖；全屏闪光的实际颜色、`fadethrough` 两段渐变观感、淡入观感和停音听感必须在 Switch 真机按 `docs/switch-verification-checklist.md` §7a.9–7a.15 人工确认。
 
 ---
 

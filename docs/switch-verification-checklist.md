@@ -1,7 +1,7 @@
 # Switch 真机验证操作清单（解耦部署版）
 
 > 用途：在 Switch 真机上验收**框架与游戏包分离**的部署方式，并逐项确认主菜单图片背景、游戏内真实背景/立绘、BGM/SE/人声台词、M6 存档恢复与 M7a 背景过渡。
-> host 单测已覆盖这些链路的**逻辑正确性**（247/247 通过），但**画面与听感只能在真机确认**。
+> host 单测已覆盖这些链路的**逻辑正确性**（382/382 通过），但**画面与听感只能在真机确认**。
 > 完成一项勾一项 `[x]`；任一项失败，记录现象（第 8 节）再反馈。
 
 ---
@@ -94,7 +94,7 @@
 
 ## 7a. 启动流程与包内贴图菜单（boot / map / 系统动作）
 
-> 本链路验证 `manifest.boot`、`content.menuMap`、`interaction.choiceActions`，以及 §7a.9–7a.14 的启动链演出能力（timed / flash / 底色 / 贴图淡入 / 停 SE）。
+> 本链路验证 `manifest.boot`、`content.menuMap`、`interaction.choiceActions`，以及 §7a.9–7a.15 的启动链演出能力（timed / flash / 底色 / fadethrough / 贴图淡入 / 停 SE）。
 > **显示缩放**：菜单源坐标为 1024×768，按 `lround` 缩放到 1280×720 输出；按钮位置/焦点高亮需按该比例核对。
 > **验收边界**：host 单测只覆盖解析、alpha / 颜色纯函数与队列 / 决策状态；像素观感、颜色与听感**必须真机人工确认**。输入只有方向键 / A 确认，没有鼠标悬停。
 
@@ -109,9 +109,10 @@
 - [ ] **7a.9** 全屏白闪：启动链中声明 `scene.screenEffects: [{ "type":"flash", "color":"#FFFFFF", "durationMs":100 }]` 的节点进入时，确认**出现全屏闪光且颜色为声明值**（改为 `#FF0000` 时应变红，非法 / 空色值为白）；闪光盖住画面元素但不盖调试 HUD；未知 `type` 不闪、不 Fatal（日志有节流提示）；无背景节点的闪光也要出现。
 - [ ] **7a.10** 定时推进：LOGO / TITLE01 用 `kind:"timed"` + `dialogue.pacing.autoDelayMs:500`，确认画面停留约 500ms 后**自动切到下一页 / 下一节点**；中途按 A 时若文字尚未全显则只全显当前页（不清零定时、不推进），再按一次 A 才立即推进并清零定时；延时缺省 / 非数字 / ≤0 时退化为设置驱动的 `auto_advance`（需玩家在设置中开启才自动翻页，否则等按键）；有可选项时退化为手动选择、不自动跳走。多页正文按页逐次自动推进，不是一页跳到下一节点。
 - [ ] **7a.11** 菜单贴图淡入：`menuMap.fadeMs` 设为正数（如 500），确认进入贴图菜单时底图从透明淡入，`focusAssetId` 焦点高亮**同步淡入**、不先于底图出现；choice label 始终立即显示；设为 0 / 缺省时立即显示，list 回退路径不受影响。
-- [ ] **7a.12** 底色可配：`scene.background.transition.color` 设 `#FFFFFF` 且 `transition.type` 为 `"fade"`（或 `"fadein"`）时，确认从白底淡入；设 `rgb(r,g,b)` 同效；非法值回退固定底色 `RGB(14,16,26)`；`"crossfade"` 不消费该字段（仍为两图交叉，不出现白底闪一下）。注意类型字面值只认小写 `fade` / `fadein` / `crossfade`，`fadeIn` 会被当未知类型瞬切。
+- [ ] **7a.12** 底色可配：`scene.background.transition.color` 设 `#FFFFFF` 且 `transition.type` 为 `"fade"`（或 `"fadein"`）时，确认从白底淡入；设 `rgb(r,g,b)` 同效；非法值回退固定底色 `RGB(14,16,26)`；`"crossfade"` 不消费该字段（仍为两图交叉，不出现白底闪一下）；`transition.type` 为 `"fadethrough"` 时确认该 `color`（含非法/缺省回退 `RGB(14,16,26)`）正是两段之间的纯色衔接色（先渐变到该色、再从该色淡出）。注意类型字面值只认小写 `fade` / `fadein` / `crossfade` / `fadethrough`，`fadeIn` / `FadeThrough` 会被当未知类型瞬切。
 - [ ] **7a.13** 切节点停 SE：进入声明 `scene.stopSeOnEnter:true` 的 LOGO / STITLE 节点时，确认**之前播放的 SE 全部停止**，随后本节点自己的 SE / BGM 照常触发；正在播放的**语音不被打断**（channel 0 保留）。未声明该字段的节点行为不变。
 - [ ] **7a.14** 读档后 timed 不自动跳走：在一个 `timed` 节点保存后读档，确认恢复瞬间画面停住、不立即自动翻页；必须手动读完当前页并推进到下一节点后，自动定时才恢复。同时确认恢复时不重播闪光、贴图不重新淡入（全显）、SE / 语音不重播。
+- [ ] **7a.15** `fadethrough` 两段渐变（LOGO → TITLE01）：把 LOGO → TITLE01 的背景 `transition.type` 设为 `"fadethrough"`（`durationMs: 400~500`、`color: "#FFFFFF"`），确认**先平滑渐白到纯色、再平滑从纯色渐出 TITLE01**，中间无瞬切帧（纯色衔接帧除外），不是原 `screenEffects` 白闪的"渐白后瞬间消失"。**背景层为纯色期间上层正文 / HUD 仍可见属预期**（该过渡只作用背景层，启动链上层元素为空故接近全屏纯色）。**时序约束**：该节点 `autoDelayMs` 为 500ms，过渡 `durationMs` 必须 `<= autoDelayMs(500)`，否则节点会在过渡结束前自动推进、打断过渡（包侧配置约束）；同节点应移除表达白闪的 `scene.screenEffects` 以免叠加。读档 / 回溯恢复后**不重放**该过渡，背景直接显示为当前节点图片。本项为人工视觉验收，host 单测只覆盖 alpha 纯函数。
 
 ---
 
@@ -177,12 +178,12 @@ python F:/tmp/build_sd_gamepack.py     # 生成 F:/ai/game_dev/gamepack_sd/game_
 
 ## 附 C：host 已验证范围（无需真机重复）
 
-以下逻辑由 host **247/247** 单测保证，真机只需确认"实际画面/听感/手感"：
+以下逻辑由 host **382/382** 单测保证，真机只需确认"实际画面/听感/手感"：
 
 - 存档往返与恢复顺序：`CommitSlotSave → attach → LoadSlotSave → StepUntilSuspendOrEnd → onAfterRestore`；
 - 读档恢复静默：SE / 语音 / BGM 回调全程不重播；
 - 语音回调注入、`interruptPrevious` 传递、assetId → 包内路径解析、音量映射；
-- 背景淡入 / crossfade 的 alpha 计算、时长钳制、读档抑制状态重置；
+- 背景淡入 / crossfade / fadethrough 的 alpha 计算与两段切分、时长钳制、读档抑制状态重置；
 - 样例字体覆盖全部中文菜单文案；
 - **解耦路径解析**：`sdmc:` / `romfs:` 绝对 URI 原样返回，不被拼成 `romfs:/sdmc:/...`（`tests/test_shell.cpp`）。
 
