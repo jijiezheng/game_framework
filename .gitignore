@@ -14,6 +14,7 @@ gamepack_sd/
 # 本地工具数据目录
 .workbuddy/
 .workbuddy-ai/
+.worktrees/
 
 # SDD 决策记录（progress.md / task-*-brief / task-*-report）入库，随代码一起演进
 # 审查用的完整 diff 体积大且可由 git 历史重建，继续忽略
