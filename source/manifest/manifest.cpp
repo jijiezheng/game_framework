@@ -180,6 +180,36 @@ void ReadCredits(const json *value, std::vector<CreditLine> &out) {
     }
 }
 
+// system_menu 可选对象：非对象整体按缺省处理；items 非数组时忽略；
+// 单项须为对象且含字符串 action，label 可选；未知 action 由表现层过滤。
+void ReadSystemMenu(const json *value, SystemMenuManifest &out) {
+    if (value == nullptr || !value->is_object()) {
+        return;
+    }
+    SystemMenuManifest parsed;
+    parsed.present = true;
+    ReadOptionalString(*value, "title", parsed.title);
+    const json *items = FindMember(*value, "items");
+    if (items == nullptr || !items->is_array()) {
+        out = parsed;
+        return;
+    }
+    for (json::const_iterator it = items->begin(); it != items->end(); ++it) {
+        if (!it->is_object()) {
+            continue;
+        }
+        const json *action = FindMember(*it, "action");
+        if (action == nullptr || !action->is_string()) {
+            continue;
+        }
+        SystemMenuItem item;
+        item.action = action->get<std::string>();
+        ReadOptionalString(*it, "label", item.label);
+        parsed.items.push_back(item);
+    }
+    out = parsed;
+}
+
 ManifestStatus Fail(ManifestStatus status, const char *message, std::string &error) {
     error = message;
     return status;
@@ -212,6 +242,7 @@ ManifestStatus LoadManifest(const std::string &raw, Manifest &out, std::string &
     parsed.title = title->get<std::string>();
     parsed.entry = entry->get<std::string>();
     ReadOptionalString(doc, "font", parsed.font);
+    ReadSystemMenu(FindMember(doc, "system_menu"), parsed.system_menu);
     parsed.font_size =
         ClampInteger(FindMember(doc, "font_size"), 12, 72, parsed.font_size);
     ReadOptionalString(doc, "bg_dir", parsed.bg_dir);

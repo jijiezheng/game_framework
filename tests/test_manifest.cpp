@@ -48,6 +48,36 @@ TEST(manifest_font_size_parsed_and_clamped) {
     CHECK(manifest.font_size == 30);
 }
 
+TEST(manifest_system_menu_absent_yields_defaults) {
+    const std::string raw = R"({"format_version":1,"title":"T","entry":"e"})";
+    Manifest m; std::string err;
+    CHECK(LoadManifest(raw, m, err) == ManifestStatus::Ok);
+    CHECK(!m.system_menu.present);
+    CHECK(m.system_menu.items.empty());
+}
+TEST(manifest_system_menu_parses_items) {
+    const std::string raw = R"({"format_version":1,"title":"T","entry":"e",
+      "system_menu":{"title":"菜单","items":[
+        {"label":"存档","action":"menu:save"},
+        {"label":"x","action":"bogus"},
+        {"action":"menu:load"}]}})";
+    Manifest m; std::string err;
+    CHECK(LoadManifest(raw, m, err) == ManifestStatus::Ok);
+    CHECK(m.system_menu.present);
+    CHECK(m.system_menu.title == "菜单");
+    CHECK(m.system_menu.items.size() == 3);
+    CHECK(m.system_menu.items[0].label == "存档");
+    CHECK(m.system_menu.items[0].action == "menu:save");
+    CHECK(m.system_menu.items[2].label.empty());
+}
+TEST(manifest_system_menu_invalid_falls_back) {
+    const std::string raw = R"({"format_version":1,"title":"T","entry":"e",
+      "system_menu":42})";
+    Manifest m; std::string err;
+    CHECK(LoadManifest(raw, m, err) == ManifestStatus::Ok);
+    CHECK(!m.system_menu.present);
+}
+
 TEST(manifest_unsupported_version_returns_error) {
     const char *raw = R"json({
   "format_version": 2,

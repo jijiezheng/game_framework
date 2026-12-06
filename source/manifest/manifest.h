@@ -55,6 +55,19 @@ struct DialogueBoxManifest {
     NameplateManifest nameplate;
 };
 
+// 游戏内系统菜单条目：action 为框架能力白名单动作，未知动作由表现层过滤。
+struct SystemMenuItem {
+    std::string label;
+    std::string action;
+};
+
+// 可选 manifest 对象；absent/非法输入保持 present=false，由表现层提供默认四项。
+struct SystemMenuManifest {
+    bool present = false;
+    std::string title;
+    std::vector<SystemMenuItem> items;
+};
+
 struct Manifest {
     int format_version = 0;
     std::string title;
@@ -68,6 +81,7 @@ struct Manifest {
     std::map<std::string, std::string> assets;
     std::vector<CreditLine> credits;
     DialogueBoxManifest dialogue_box;
+    SystemMenuManifest system_menu;
 };
 
 // 解析 manifest 文本；失败时 error 写入原因，out 保持不变
