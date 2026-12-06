@@ -10,6 +10,7 @@
 
 #include <json.hpp>
 
+#include "presentation/choice_render.h"
 #include "presentation/content.h"
 #include "presentation/screen_flash.h"
 #include "presentation/stage.h"
@@ -205,16 +206,58 @@ TEST(flash_queue_assembles_from_stage_without_background) {
     CHECK(!stage.content().scene.background.present);
     CHECK(stage.presentation().screen_effects.size() == 1);
 
-    std::vector<presentation::FlashCue> queue;
-    const std::vector<presentation::ScreenEffectSpec> &effects =
-        stage.presentation().screen_effects;
-    for (size_t i = 0; i < effects.size(); ++i) {
-        CHECK(presentation::EnqueueFlashCue(queue, effects[i].type, effects[i].color,
-                                            effects[i].duration_ms));
-    }
-    CHECK(queue.size() == 1);
-    CHECK(queue[0].color == MakeRgb(171, 205, 239));
-    CHECK(presentation::FlashCueAlpha(queue[0]) == 0);
+    // 走真实装配纯函数，而不是在测试里手工 enqueue。
+    const std::vector<presentation::FlashCue> cues =
+        presentation::AssembleFlashCues(stage.presentation().screen_effects);
+    CHECK(cues.size() == 1);
+    CHECK(cues[0].color == MakeRgb(171, 205, 239));
+    CHECK(cues[0].duration_ms == 120);
+    CHECK(presentation::FlashCueAlpha(cues[0]) == 0);
+}
+
+TEST(flash_queue_state_assembles_and_restores_silence) {
+    std::vector<presentation::ScreenEffectSpec> effects;
+    presentation::ScreenEffectSpec flash;
+    flash.type = "flash";
+    flash.color = "#010203";
+    flash.duration_ms = 200;
+    effects.push_back(flash);
+    presentation::ScreenEffectSpec unknown;
+    unknown.type = "after_ms";
+    unknown.color = "#FFFFFF";
+    unknown.duration_ms = 100;
+    effects.push_back(unknown);
+
+    presentation::FlashQueueState state;
+    CHECK(state.empty());
+    state.assemble(effects); // 与 VnView::syncNodeVisuals 同一装配纯函数
+    CHECK(state.size() == 1);
+    CHECK(state.front().color == MakeRgb(1, 2, 3));
+    CHECK(state.frontAlpha() == 0);
+
+    CHECK(!state.advance(100));
+    CHECK(state.size() == 1);
+    CHECK(state.frontAlpha() >= 126 && state.frontAlpha() <= 128);
+    state.clear();
+    CHECK(state.empty());
+    CHECK(state.size() == 0);
+    CHECK(state.frontAlpha() == 0); // 恢复后查询为空/非活跃
+}
+
+TEST(map_fade_state_restores_silence) {
+    // VnView::mapFadeActive() 是 BackgroundFade::active() 的薄封装。
+    presentation::BackgroundFade fade;
+    CHECK(!fade.active());
+    CHECK(fade.alpha() == 255);
+    fade.begin(presentation::FadeKind::FadeIn, 1000);
+    CHECK(fade.active());
+    CHECK(fade.alpha() == 0);
+    fade.advance(100);
+    CHECK(fade.active());
+    CHECK(fade.alpha() > 0);
+    fade.reset();
+    CHECK(!fade.active());
+    CHECK(fade.alpha() == 255);
 }
 
 TEST(flash_cue_queue_filters_types_and_uses_fallback_color) {
@@ -278,6 +321,42 @@ TEST(timed_elapsed_accumulates_raw_ms_and_resets_per_trigger) {
     CHECK(disabled == 123);
 }
 
+TEST(timed_advance_decision_commits_once_per_threshold) {
+    const presentation::TimedAdvanceKind need_advance =
+        presentation::TimedAdvanceKind::NeedAdvance;
+    CHECK(!presentation::DecideTimedAdvance(true, 500, 499, need_advance, false)
+               .commit_advance);
+    CHECK(presentation::DecideTimedAdvance(true, 500, 500, need_advance, false)
+              .commit_advance);
+    CHECK(!presentation::DecideTimedAdvance(true, 500, 500, need_advance, true)
+               .commit_advance); // 恢复抑制态
+    CHECK(!presentation::DecideTimedAdvance(false, 500, 500, need_advance, false)
+               .commit_advance); // 非 timed
+    CHECK(!presentation::DecideTimedAdvance(
+               true, 500, 500, presentation::TimedAdvanceKind::Other, false)
+               .commit_advance);
+    CHECK(!presentation::DecideTimedAdvance(true, 0, 500, need_advance, false)
+               .commit_advance);
+
+    // 逐页：本帧命中提交一次并清零，未到阈值不提交，下一页重新累计再提交。
+    int elapsed = 0;
+    elapsed = presentation::AccumulateTimedElapsed(elapsed, 200, 500);
+    CHECK(!presentation::DecideTimedAdvance(true, 500, elapsed, need_advance, false)
+               .commit_advance);
+    elapsed = presentation::AccumulateTimedElapsed(elapsed, 300, 500);
+    CHECK(presentation::DecideTimedAdvance(true, 500, elapsed, need_advance, false)
+              .commit_advance);
+    elapsed = 0; // 提交方唯一清零点
+    CHECK(!presentation::DecideTimedAdvance(true, 500, elapsed, need_advance, false)
+               .commit_advance);
+    elapsed = presentation::AccumulateTimedElapsed(elapsed, 100, 500);
+    CHECK(!presentation::DecideTimedAdvance(true, 500, elapsed, need_advance, false)
+               .commit_advance);
+    elapsed = presentation::AccumulateTimedElapsed(elapsed, 400, 500);
+    CHECK(presentation::DecideTimedAdvance(true, 500, elapsed, need_advance, false)
+              .commit_advance);
+}
+
 TEST(fade_background_color_uses_configured_or_default) {
     CHECK(presentation::FadeBackgroundColor("") == MakeRgb(14, 16, 26));
     CHECK(presentation::FadeBackgroundColor("bogus") == MakeRgb(14, 16, 26));
@@ -286,17 +365,47 @@ TEST(fade_background_color_uses_configured_or_default) {
     CHECK(presentation::FadeBackgroundColor("rgb(999,-1,7)") == MakeRgb(255, 0, 7));
 }
 
+TEST(fade_clear_color_crossfade_ignores_transition_color) {
+    CHECK(presentation::FadeClearColor("fade", "#010203") == MakeRgb(1, 2, 3));
+    CHECK(presentation::FadeClearColor("fadein", "") == MakeRgb(14, 16, 26));
+    CHECK(presentation::FadeClearColor("crossfade", "#FFFFFF") == MakeRgb(14, 16, 26));
+    CHECK(presentation::FadeClearColor("unknown", "#010203") == MakeRgb(1, 2, 3));
+}
+
+TEST(map_fade_start_requires_map_choice_shape) {
+    nlohmann::json doc;
+    doc["menuMap"]["mapAssetId"] = "map";
+    doc["menuMap"]["fadeMs"] = 300;
+    nlohmann::json item;
+    item["rect"][0] = 0;
+    item["rect"][1] = 0;
+    item["rect"][2] = 10;
+    item["rect"][3] = 10;
+    doc["menuMap"]["items"].push_back(item);
+    doc["interaction"]["choiceStyle"] = "map";
+
+    const presentation::ContentView view = presentation::parseContent(doc.dump());
+    CHECK(presentation::ShouldStartMapFade(view, 1));
+    CHECK(!presentation::ShouldStartMapFade(view, 2)); // 选项数与热点数不符
+
+    doc["interaction"]["choiceStyle"] = "list";
+    CHECK(!presentation::ShouldStartMapFade(presentation::parseContent(doc.dump()), 1));
+    doc["interaction"]["choiceStyle"] = "map";
+    doc["menuMap"]["fadeMs"] = 0;
+    CHECK(!presentation::ShouldStartMapFade(presentation::parseContent(doc.dump()), 1));
+}
+
 TEST(vnview_flash_assembled_before_early_return_and_rendered_before_hud) {
     const std::string header = T4ReadSource("source/vnview.h");
     const std::string source = T4ReadSource("source/vnview.cpp");
-    CHECK(T4Contains(header, "std::vector<presentation::FlashCue> mFlashQueue;"));
+    CHECK(T4Contains(header, "presentation::FlashQueueState mFlashQueue;"));
     CHECK(T4Contains(header, "presentation::BackgroundFade mMapFade;"));
     CHECK(T4Contains(header, "int mTimedElapsed = 0;"));
 
     const std::string::size_type assigned = source.find("mLastVisualNodeId = node;");
     const std::string::size_type early_return =
         source.find("if (!scene.background.present) {", assigned);
-    const std::string::size_type enqueue = source.find("EnqueueFlashCue(", assigned);
+    const std::string::size_type enqueue = source.find("mFlashQueue.assemble(", assigned);
     CHECK(assigned != std::string::npos);
     CHECK(early_return != std::string::npos);
     CHECK(enqueue != std::string::npos);
@@ -314,26 +423,41 @@ TEST(vnview_flash_assembled_before_early_return_and_rendered_before_hud) {
     CHECK(T4Contains(source.substr(render_flash), "SDL_BLENDMODE_BLEND"));
 }
 
-TEST(vnview_restore_clears_flash_map_and_timed_state) {
-    const std::string header = T4ReadSource("source/vnview.h");
-    CHECK(T4Contains(header, "flashQueueSize() const"));
-    CHECK(T4Contains(header, "mapFadeActive() const"));
+TEST(restore_state_containers_clear_flash_map_and_timed) {
+    // VnView 查询需 SDL renderer 无法 host 构造；这里真实调用其背后的纯容器。
+    presentation::FlashQueueState queue;
+    presentation::ScreenEffectSpec flash;
+    flash.type = "flash";
+    flash.color = "#FFFFFF";
+    flash.duration_ms = 100;
+    std::vector<presentation::ScreenEffectSpec> effects;
+    effects.push_back(flash);
+    queue.assemble(effects);
+    CHECK(queue.size() == 1);
+    queue.clear();
+    CHECK(queue.size() == 0);
+    CHECK(queue.empty());
+    CHECK(queue.frontAlpha() == 0);
 
-    const std::string source = T4ReadSource("source/vnview.cpp");
-    const std::string::size_type begin = source.find("bool VnView::onAfterRestore(");
-    const std::string::size_type end = source.find("\n}", begin);
-    CHECK(begin != std::string::npos && end != std::string::npos);
-    const std::string body = source.substr(begin, end - begin);
-    CHECK(T4Contains(body, "mFlashQueue.clear()"));
-    CHECK(T4Contains(body, "mMapFade.reset()"));
-    CHECK(T4Contains(body, "mTimedElapsed = 0"));
-    CHECK(T4Contains(body, "mLastVisualNodeId = mStage.nodeId()"));
+    presentation::BackgroundFade map_fade;
+    map_fade.begin(presentation::FadeKind::FadeIn, 300);
+    CHECK(map_fade.active());
+    map_fade.reset();
+    CHECK(!map_fade.active());
+
+    int elapsed = 0;
+    CHECK(presentation::AdvanceTimedElapsed(elapsed, 500, 500));
+    CHECK(elapsed == 0);
+    CHECK(!presentation::DecideTimedAdvance(
+               true, 500, elapsed, presentation::TimedAdvanceKind::NeedAdvance, false)
+               .commit_advance);
 }
 
 TEST(vnview_timed_and_map_fade_wiring) {
     const std::string source = T4ReadSource("source/vnview.cpp");
     CHECK(T4Contains(source, "mStage.autoAdvanceDelayMs()"));
-    CHECK(T4Contains(source, "AdvanceTimedElapsed(mTimedElapsed, ms,"));
+    CHECK(T4Contains(source, "AccumulateTimedElapsed("));
+    CHECK(T4Contains(source, "DecideTimedAdvance("));
     CHECK(T4Contains(source, "mFade.advance(ms)"));
     CHECK(T4Contains(source, "mMapFade.advance(ms)"));
     CHECK(T4Contains(source, "mMapFade.begin(presentation::FadeKind::FadeIn"));
@@ -341,11 +465,11 @@ TEST(vnview_timed_and_map_fade_wiring) {
     CHECK(T4Contains(source, "drawWithAlpha(focus"));
 
     // 清屏底色走可配置解析，且不再硬编码旧底色。
-    CHECK(T4Contains(source, "FadeBackgroundColor("));
+    CHECK(T4Contains(source, "FadeClearColor("));
     const std::string::size_type render = source.find("void VnView::render()");
     const std::string::size_type render_end = source.find("\n}", render);
     CHECK(render != std::string::npos && render_end != std::string::npos);
     const std::string render_body = source.substr(render, render_end - render);
-    CHECK(T4Contains(render_body, "FadeBackgroundColor("));
+    CHECK(T4Contains(render_body, "FadeClearColor("));
     CHECK(!T4Contains(render_body, "SDL_SetRenderDrawColor(mRen, 14, 16, 26, 255)"));
 }

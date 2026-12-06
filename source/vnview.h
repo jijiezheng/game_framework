@@ -79,7 +79,8 @@ public:
     // Stage 恢复 + 全显 + 抑制背景过渡的单入口
     bool onAfterRestore(const StepResult &step);
 
-    // 只读演出状态查询（host 侧可断言恢复静默；不暴露可变队列）
+    // 只读演出状态查询：只是纯状态容器的薄封装（host 直接测容器，
+    // VnView 需 SDL renderer 无法 host 实例化，封装行为由 Switch 真机验收）。
     std::size_t flashQueueSize() const { return mFlashQueue.size(); }
     bool mapFadeActive() const { return mMapFade.active(); }
 
@@ -113,10 +114,13 @@ private:
     // 地图贴图淡入：节点进入时按 menuMap.fadeMs 启动，恢复时 reset 为完整显示
     presentation::BackgroundFade mMapFade;
     std::string mMapFadeAssetId;
-    // 全屏闪光队列：同一节点多条按顺序串行，恢复时清空
-    std::vector<presentation::FlashCue> mFlashQueue;
+    // 全屏闪光队列：纯状态容器的薄封装，同一节点多条串行，恢复时清空
+    presentation::FlashQueueState mFlashQueue;
     // timed 节点自动推进的原始 ms 累计（与 text_speed 无关）；换节点/恢复清零
     int mTimedElapsed = 0;
+    // 未知 screen effect 类型的节流日志：按节点 + type 去重，不逐帧刷屏
+    std::string mUnknownEffectLogNodeId;
+    std::set<std::string> mUnknownEffectTypesLogged;
     // 地图回退日志每节点只打一次；换节点 / 重载会话时清空
     std::string mLastMapFallbackNodeId;
 

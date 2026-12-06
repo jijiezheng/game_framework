@@ -38,3 +38,17 @@
 
 - host 构建不链接 `vnview.cpp`（SDL 依赖），VnView 行为采用与既有 `test_vnview_contract.cpp` 同形的源码形状断言 + 下沉纯函数的运行时断言组合覆盖；SDL 像素表现留待 Switch 验收清单。
 - 计划中 `git add` 示例仅列 3 个文件；因 T4 按"平台无关逻辑下沉"要求扩展了 `source/presentation/screen_flash.h`，本次提交实际包含该文件，否则 Switch/host 均无法编译。
+
+## 复审修复：测试假绿缺口（同日追加）
+
+- 起因：复审发现 `flashQueueSize()`/`mapFadeActive()` 只有源码文本匹配、flash 队列测试手工 `enqueue`、timed 只有纯累计函数行为断言，缺少真实装配与提交决策测试。
+- `source/presentation/screen_flash.h`：
+  - `:178` `AssembleFlashCues(screen_effects)` 返回应入队 cue 列表，`ShouldRenderFlash` 与颜色回退真实参与；无 background 节点也可装配。
+  - `:225` `FlashQueueState` 纯状态容器（`assemble/advance/clear/size/empty/frontAlpha`），`VnView::mFlashQueue` 改为它的薄封装；`:261` `FadeClearColor` 让 CrossFade 固定用框架底色、不消费 `transition.color`。
+  - `:271` `AccumulateTimedElapsed` 与 `:294` `DecideTimedAdvance(is_timed, delay_ms, elapsed_ms, kind, suppressed)` 拆开累计与提交决策，`AdvanceTimedElapsed` 保留为便捷封装；`:176` 注释"衰减"更正为"递增（渐亮）"。
+- `source/presentation/choice_render.h:37`：`ShouldStartMapFade` 复用 map 选项形状判定（不依赖 renderer 的纹理可用性），修复原 `syncNodeVisuals` 未按 `use_map` 条件启动淡入的问题。
+- `source/vnview.cpp`：`:334` 走 `mFlashQueue.assemble()` 真实装配；`:337` 未知 effect type 按节点+type 去重日志（不逐帧刷屏）；`:226` 显式调用 `DecideTimedAdvance`，命中后仅一处清零/提交，去掉原重复清零；`:346` 按 `use_map` 形状启动 map fade；`:380` 清屏色改走 `FadeClearColor`。
+- `tests/test_screen_flash.cpp`：删除 `vnview_restore_clears_flash_map_and_timed_state` 的文本匹配，换成 `:426` 纯容器真实行为断言；`:197` 改为调用装配纯函数；新增 `:218/:247/:324/:368/:375` 覆盖队列装配+恢复静默、mapFade reset 静默、timed 未到阈值/到阈值/抑制/非 timed/单次提交、CrossFade 底色、map fade 启动条件。SDL 渲染顺序等仍保留少量源码形状断言作补充。
+- 验证：host `368 个测试，0 个失败，0 处断言失败`（基线 363 → +5，零回归）；Switch `"F:/devkitPro/usr/bin/bash.exe" -lc "cd /f/ai/game_dev && make"` EXIT=0，产出 `game_dev.nro`；`git diff --check` 无错误；未改 `source/core/`、`tests/CMakeLists.txt`、`tests/test_main.cpp`、设计稿/计划，未做 T5。
+- 真机验收边界：`VnView::flashQueueSize()`/`mapFadeActive()` 是纯状态容器与 `BackgroundFade` 的薄封装，host 直接测容器行为；VnView 封装本身需 SDL renderer，由 Switch 真机验收。
+- 提交：`git add source/presentation/choice_render.h source/presentation/screen_flash.h source/vnview.cpp source/vnview.h tests/test_screen_flash.cpp .superpowers/sdd/2026-12-06-boot-capabilities/task-4-report.md && git commit -m "test(presentation): exercise flash queue and timed advance decisions"`。

@@ -9,6 +9,9 @@
 #include <string>
 #include <vector>
 
+#include "presentation/background_fade.h"
+#include "presentation/content.h"
+
 namespace presentation {
 
 struct RgbColor {
@@ -170,7 +173,20 @@ inline bool EnqueueFlashCue(std::vector<FlashCue> &queue, const std::string &typ
     return true;
 }
 
-// 绘制决策：一帧闪光始终全亮；有时长时线性衰减。
+// 从节点的 screen_effects 装配本帧应入队的 cue 列表；与背景节点是否存在无关。
+// 只保留 ShouldRenderFlash 为真的项，供 host 直接断言"装配决策"而非源码形状。
+inline std::vector<FlashCue> AssembleFlashCues(
+    const std::vector<ScreenEffectSpec> &effects) {
+    std::vector<FlashCue> cues;
+    for (std::size_t i = 0; i < effects.size(); ++i) {
+        if (ShouldRenderFlash(effects[i].type)) {
+            cues.push_back(MakeFlashCue(effects[i].color, effects[i].duration_ms));
+        }
+    }
+    return cues;
+}
+
+// 绘制决策：一帧闪光始终全亮；有时长时线性递增（渐亮）到全亮。
 inline int FlashCueAlpha(const FlashCue &cue) {
     if (cue.duration_ms <= 0) {
         return 255;
@@ -204,6 +220,32 @@ inline bool AdvanceFlashQueue(std::vector<FlashCue> &queue, int delta_ms) {
     return false;
 }
 
+// 闪光队列的纯状态容器：VnView 的 mFlashQueue 只是它的薄封装，
+// host 可直接装配 / 推进 / clear 并断言恢复静默，不需要 SDL renderer。
+class FlashQueueState {
+public:
+    std::size_t size() const { return cues_.size(); }
+    bool empty() const { return cues_.empty(); }
+
+    void clear() { cues_.clear(); }
+
+    void assemble(const std::vector<ScreenEffectSpec> &effects) {
+        cues_ = AssembleFlashCues(effects);
+    }
+
+    bool advance(int delta_ms) { return AdvanceFlashQueue(cues_, delta_ms); }
+
+    // 调用方须先检查 empty()；这里同时给 host 一个不触碰 frontier 的安全查询。
+    int frontAlpha() const {
+        return cues_.empty() ? 0 : FlashCueAlpha(cues_.front());
+    }
+
+    const FlashCue &front() const { return cues_.front(); }
+
+private:
+    std::vector<FlashCue> cues_;
+};
+
 // F1 清屏底色：空串/非法值沿用框架固定底色。
 inline RgbColor FadeBackgroundColor(const std::string &color_text) {
     const RgbColor fallback = {14, 16, 26};
@@ -214,11 +256,21 @@ inline RgbColor FadeBackgroundColor(const std::string &color_text) {
     return fallback;
 }
 
+// render() 的清屏色：CrossFade 不消费 transition.color，固定用框架底色；
+// FadeIn / 静态背景才使用配置的底色（含非法回退）。
+inline RgbColor FadeClearColor(const std::string &transition_type,
+                               const std::string &color_text) {
+    if (parseFadeKind(transition_type) == FadeKind::CrossFade) {
+        return FadeBackgroundColor("");
+    }
+    return FadeBackgroundColor(color_text);
+}
+
 // timed 节点级累计：与阅读设置的 mPace 互斥，使用未经 text_speed 缩放的 ms。
-// 达阈值返回 true 并把累计清零，调用方每次命中只提交一次 Advance。
-inline bool AdvanceTimedElapsed(int &elapsed_ms, int delta_ms, int threshold_ms) {
+// 只累计并钳到阈值，不做提交决策；阈值非正时原样返回。
+inline int AccumulateTimedElapsed(int elapsed_ms, int delta_ms, int threshold_ms) {
     if (threshold_ms <= 0) {
-        return false;
+        return elapsed_ms;
     }
     if (elapsed_ms < 0) {
         elapsed_ms = 0;
@@ -227,7 +279,42 @@ inline bool AdvanceTimedElapsed(int &elapsed_ms, int delta_ms, int threshold_ms)
         const long long next = static_cast<long long>(elapsed_ms) + delta_ms;
         elapsed_ms = next >= threshold_ms ? threshold_ms : static_cast<int>(next);
     }
-    if (elapsed_ms >= threshold_ms) {
+    return elapsed_ms;
+}
+
+// 提交决策所需的 Stage 挂起形状；不依赖 core 头，便于 host 单测。
+enum class TimedAdvanceKind { NeedAdvance, Other };
+
+struct TimedAdvanceDecision {
+    bool commit_advance;
+};
+
+// 给定 (is_timed, delay_ms, elapsed_ms, kind, suppressed) 判断本帧是否提交
+// 一次 Advance。抑制态 / 非 NeedAdvance / 非 timed / 未到阈值一律不提交。
+inline TimedAdvanceDecision DecideTimedAdvance(bool is_timed, int delay_ms,
+                                               int elapsed_ms,
+                                               TimedAdvanceKind kind,
+                                               bool suppressed) {
+    TimedAdvanceDecision decision = {false};
+    if (!is_timed || suppressed || kind != TimedAdvanceKind::NeedAdvance ||
+        delay_ms <= 0 || elapsed_ms < delay_ms) {
+        return decision;
+    }
+    decision.commit_advance = true;
+    return decision;
+}
+
+// 累计 + 决策的便捷封装：命中时清零，调用方每帧最多提交一次。
+// VnView 使用上面的拆分版本，以便把 suppressed / kind 显式喂给决策函数。
+inline bool AdvanceTimedElapsed(int &elapsed_ms, int delta_ms, int threshold_ms) {
+    if (threshold_ms <= 0) {
+        return false;
+    }
+    elapsed_ms = AccumulateTimedElapsed(elapsed_ms, delta_ms, threshold_ms);
+    const TimedAdvanceDecision decision =
+        DecideTimedAdvance(true, threshold_ms, elapsed_ms,
+                           TimedAdvanceKind::NeedAdvance, false);
+    if (decision.commit_advance) {
         elapsed_ms = 0;
         return true;
     }

@@ -129,6 +129,8 @@ bool VnView::load(const Graph &graph) {
     mMapFadeAssetId.clear();
     mFlashQueue.clear();
     mTimedElapsed = 0;
+    mUnknownEffectLogNodeId.clear();
+    mUnknownEffectTypesLogged.clear();
     mLastVisualNodeId.clear();
     mLastMapFallbackNodeId.clear();
     mSystemActionMissingLogged = false;
@@ -153,7 +155,7 @@ void VnView::update(platform::InputMask down, float dt) {
     mFade.advance(ms);
     mMapFade.advance(ms);
     // 闪光队列按原始 ms 串行推进；一次 update 最多出队一项
-    presentation::AdvanceFlashQueue(mFlashQueue, ms);
+    mFlashQueue.advance(ms);
 
     const bool confirm = (down & platform::kInputConfirm) != 0;
     const bool cancel = (down & platform::kInputCancel) != 0;
@@ -214,9 +216,18 @@ void VnView::update(platform::InputMask down, float dt) {
             mTimedElapsed = 0;
         } else if (timed_delay_ms > 0) {
             // timed 节点用原始 ms 累计并逐页推进；生效时完全跳过设置驱动的
-            // mPace.shouldAutoAdvance，避免两个计时源叠加。每次命中只提交一次，
-            // 提交后清零；仍在同一节点且非末页时下一帧继续累计。
-            if (presentation::AdvanceTimedElapsed(mTimedElapsed, ms, timed_delay_ms)) {
+            // mPace.shouldAutoAdvance，避免两个计时源叠加。决策为纯函数，
+            // 命中后只在这里清一次累计并提交一次 Advance；同节点非末页
+            // 下一帧继续累计。
+            mTimedElapsed = presentation::AccumulateTimedElapsed(
+                mTimedElapsed, ms, timed_delay_ms);
+            const bool is_timed = timed_delay_ms > 0;
+            const presentation::TimedAdvanceDecision decision =
+                presentation::DecideTimedAdvance(
+                    is_timed, timed_delay_ms, mTimedElapsed,
+                    presentation::TimedAdvanceKind::NeedAdvance,
+                    mStage.timedRestoreSuppressed());
+            if (decision.commit_advance) {
                 mStage.handle(presentation::StageInput::Advance);
                 mTimedElapsed = 0;
             }
@@ -310,22 +321,29 @@ void VnView::syncNodeVisuals(bool force) {
     mLastVisualNodeId = node;
     // 换节点：定时累计重新开始（页内翻页不重置，逐页自动推进）
     mTimedElapsed = 0;
+    if (node != mUnknownEffectLogNodeId) {
+        mUnknownEffectLogNodeId = node;
+        mUnknownEffectTypesLogged.clear();
+    }
 
     // 闪光装配独立于背景过渡：必须早于 background.present 的提前返回，
     // 否则 SGGG 这类"仅闪光、无背景"节点永远不会装配。
-    mFlashQueue.clear();
+    // 装配决策在纯函数里完成；这里仅按节点 + type 记录未知类型日志。
     const std::vector<presentation::ScreenEffectSpec> &effects =
         mStage.presentation().screen_effects;
+    mFlashQueue.assemble(effects);
     for (std::size_t i = 0; i < effects.size(); ++i) {
-        presentation::EnqueueFlashCue(mFlashQueue, effects[i].type,
-                                      effects[i].color, effects[i].duration_ms);
+        if (!presentation::ShouldRenderFlash(effects[i].type) &&
+            mUnknownEffectTypesLogged.insert(effects[i].type).second) {
+            printf("VNView: ignore unknown screen effect type: %s\n",
+                   effects[i].type.c_str());
+        }
     }
     // 贴图淡入同样在换节点时（而非 renderChoices 每帧）启动。
     mMapFade.reset();
     mMapFadeAssetId.clear();
     const presentation::ContentView &content = mStage.content();
-    if (content.menu_map.present && content.menu_map.fade_ms > 0 &&
-        !content.menu_map.map_asset_id.empty()) {
+    if (presentation::ShouldStartMapFade(content, mStage.choices().size())) {
         mMapFadeAssetId = content.menu_map.map_asset_id;
         mMapFade.begin(presentation::FadeKind::FadeIn, content.menu_map.fade_ms);
     }
@@ -354,10 +372,12 @@ void VnView::syncNodeVisuals(bool force) {
 }
 
 void VnView::render() {
-    // 清屏底色可配：transition.color 非法/空串时沿用固定底色；FadeIn 与静态背景
-    // 共用这一底色，CrossFade 不消费它（两图交叉覆盖全屏）。
+    // 清屏底色可配：FadeIn / 静态背景用 transition.color（非法/空串回退固定色）；
+    // CrossFade 不消费它，固定用框架底色（两图交叉覆盖全屏）。
+    const presentation::TransitionSpec &transition =
+        mStage.content().scene.background.transition;
     const presentation::RgbColor clear =
-        presentation::FadeBackgroundColor(mStage.content().scene.background.transition.color);
+        presentation::FadeClearColor(transition.type, transition.color);
     SDL_SetRenderDrawColor(mRen, clear.r, clear.g, clear.b, 255);
     SDL_RenderClear(mRen);
 
@@ -646,7 +666,7 @@ void VnView::renderFlash() {
         return;
     }
     const presentation::FlashCue &cue = mFlashQueue.front();
-    const int alpha = presentation::FlashCueAlpha(cue);
+    const int alpha = mFlashQueue.frontAlpha();
     if (alpha <= 0) {
         return;
     }
