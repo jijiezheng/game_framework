@@ -20,6 +20,7 @@
 #include "manifest/manifest.h"
 #include "platform/file_save_backend.h"
 #include "platform/filesystem_provider.h"
+#include "presentation/platform_bindings.h"
 #include "shell/pack_index.h"
 #include "shell/shell.h"
 #include "shellview.h"
@@ -144,31 +145,51 @@ std::unique_ptr<SaveBackend> makeGameBackend(const std::string &save_path,
     return backend_ptr;
 }
 
-// 切包/首次进入 Title 时重绑该包的全局状态与槽位占用
-void bindPack(shell::Shell &shell, const GamePack &pack,
+// 切包/首次进入 Title 时重绑该包的后端。平台化收缩后 Shell 不再持有游戏数据；
+// 存档槽占用与全局记录只在包自绘页通过 platformBindings 注入时按需读取。
+void bindPack(const GamePack &pack,
               const std::string &save_path, bool storage_ok,
               platform::PlatformBackend &backend,
-              std::unique_ptr<SaveBackend> &game_backend, GlobalState &global,
+              std::unique_ptr<SaveBackend> &game_backend,
               std::string &warning) {
     game_backend = makeGameBackend(save_path, pack.root, storage_ok, backend, warning);
-    global = GlobalState();
-    const Status status = LoadGlobalState(*game_backend, global);
+    GlobalState probe;
+    const Status status = LoadGlobalState(*game_backend, probe);
     if (status != Status::Ok && status != Status::NodeNotFound) {
         warning = "鉴赏数据读取失败，本次从空记录开始";
         backend.log(warning.c_str());
     }
-    shell.setGlobalState(global);
+}
 
-    bool occupied[3] = {false, false, false};
-    for (int i = 0; i < 3; ++i) {
-        bool value = false;
-        if (game_backend->Exists("slot_" + std::to_string(i), value) != Status::Ok) {
-            warning = "槽位状态读取失败，读取页显示为空";
-            backend.log(warning.c_str());
-        }
-        occupied[i] = value;
+// 按当前包后端把数据源键解析为占位符值。数据源键白名单由本函数消费（设计稿 §3.3）：
+// slot.N.status 读实际槽位占用；global.* 首版返回空串（主动收集已移除，写动作待后续里程碑）。
+std::map<std::string, std::string> resolvePlatformBindings(
+    const presentation::ContentView &content, SaveBackend &game_backend,
+    platform::PlatformBackend &backend, std::string &warning) {
+    std::map<std::string, std::string> out;
+    if (content.interaction.platform_bindings.empty()) {
+        return out;
     }
-    shell.setSlotOccupancy(occupied[0], occupied[1], occupied[2]);
+    for (std::map<std::string, std::string>::const_iterator it =
+             content.interaction.platform_bindings.begin();
+         it != content.interaction.platform_bindings.end(); ++it) {
+        const std::string &source = it->second;
+        std::string value;
+        const int slot = presentation::SlotFromStatusKey(source);
+        if (slot >= 0) {
+            bool occupied = false;
+            if (game_backend.Exists("slot_" + std::to_string(slot), occupied) != Status::Ok) {
+                warning = "槽位状态读取失败，读取页显示为空";
+                backend.log(warning.c_str());
+            }
+            value = occupied ? "已保存" : "空";
+        } else if (source == "global.endings" || source == "global.cgs" ||
+                   source == "global.readNodes") {
+            value.clear(); // 首版无游戏数据收集；包需自行管理或用静态文本
+        }
+        out[it->first] = value;
+    }
+    return out;
 }
 
 const GamePack *findPack(const std::vector<GamePack> &packs, const std::string &root) {
@@ -247,6 +268,17 @@ void stopSeCallback(void *context) {
     }
 }
 
+// 解析 save:N / load:N 的槽号；非带槽形式返回 -1。白名单已由 choice_render 过滤，
+// 这里仍做防御性校验，越界一律返回 -1（宿主据此按未知动作处理）。
+int slotFromAction(const std::string &action, const char *prefix) {
+    const std::string p(prefix);
+    if (action.size() != p.size() + 1 || action.compare(0, p.size(), p) != 0) {
+        return -1;
+    }
+    const char digit = action[p.size()];
+    return (digit >= '0' && digit <= '2') ? digit - '0' : -1;
+}
+
 // 系统动作只写输出参数：context 指向 runGame 栈上的 std::string，生命周期覆盖循环。
 void recordSystemAction(const std::string &action, void *context) {
     if (context == nullptr) {
@@ -278,39 +310,14 @@ void syncBgmSnapshot(platform::PlatformBackend &backend,
     }
 }
 
-// 每步累积：CG 取当前演出与 content 的解锁列表，已读节点取入口 + 历史目标
-void collectProgress(const Graph &graph, presentation::Stage &stage,
-                     std::set<std::string> &seen_cgs,
-                     std::set<std::string> &read_nodes) {
-    const std::string &cg = stage.presentation().cg_asset_id;
-    if (!cg.empty()) {
-        seen_cgs.insert(cg);
-    }
-    const std::vector<std::string> &unlocked = stage.content().system_flags.unlock_cg_ids;
-    for (size_t i = 0; i < unlocked.size(); ++i) {
-        if (!unlocked[i].empty()) {
-            seen_cgs.insert(unlocked[i]);
-        }
-    }
-    if (!graph.entry_node_id.empty()) {
-        read_nodes.insert(graph.entry_node_id);
-    }
-    const std::vector<HistoryEntry> &history = stage.session().state.history;
-    for (size_t i = 0; i < history.size(); ++i) {
-        if (!history[i].to_node_id.empty()) {
-            read_nodes.insert(history[i].to_node_id);
-        }
-    }
-}
-
 // 返回 true 表示游戏会话正常结束（含 load / quit 系统动作），去向由调用方按 system_action 决定；
 // 只有无系统动作时才回到标题；false 表示失败，fatal_message 由 main 画 Fatal
 bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
              const IResourceProvider &provider, const GamePack &pack, int slot,
              SaveBackend &settings_backend, SaveBackend &game_backend,
-             GlobalState &global, std::string &warning,
+             std::string &warning,
              std::string &fatal_message, std::string &system_action,
-             shell::Shell &shell, ShellViewRenderer &shell_renderer) {
+             shell::Shell &shell) {
     system_action.clear();
     // 声明顺序保证析构顺序：view -> graph -> audio_ctx -> resolve_ctx，
     // 纹理随 view 一起先于 renderer / font 释放（后两者由 backend 持有）
@@ -422,9 +429,10 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
         }
         syncBgmSnapshot(backend, view.stage().presentation(), resolve_ctx);
 
-        std::set<std::string> seen_cgs;
-        std::set<std::string> read_nodes;
-        collectProgress(graph, view.stage(), seen_cgs, read_nodes);
+        // 包自绘页的平台数据注入：load / 恢复之后按当前节点的 platformBindings 解析。
+        // 契约在 content，核心不解析；宿主只做占位符 → 值的替换输入。
+        view.setPlatformBindings(resolvePlatformBindings(
+            view.stage().content(), game_backend, backend, warning));
 
         unsigned last_ticks = backend.nowMs();
         while (backend.running()) {
@@ -437,101 +445,39 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
             }
 
             if (down & platform::kInputPlus) {
-                // 游戏中 + 返回标题（提交当前进度，但不记结局）
+                // 游戏中 + 返回标题。存档改由包内菜单的 save:N 系统动作触发。
                 break;
-            }
-
-            if (down & platform::kInputSave) {
-                shell.enterSaveGame();
-                // 防御：enterSaveGame 仅在 Game 模式下生效；若未切入 SaveGame，
-                // 子循环等不到有效的退出路径，会一直空转到后端关闭。
-                if (shell.view().mode != shell::ShellMode::SaveGame) {
-                    break;
-                }
-                while (backend.running()) {
-                    const platform::InputMask save_down = backend.pollInput();
-                    // 菜单时间不累积：回游戏第一帧的 dt 只算菜单退出后的时间
-                    const unsigned save_now = backend.nowMs();
-                    last_ticks = save_now;
-
-                    shell::ShellInput save_input = shell::ShellInput::Confirm;
-                    bool has_save_input = false;
-                    if (save_down & platform::kInputConfirm) {
-                        save_input = shell::ShellInput::Confirm;
-                        has_save_input = true;
-                    } else if (save_down & platform::kInputCancel) {
-                        save_input = shell::ShellInput::Cancel;
-                        has_save_input = true;
-                    } else if (save_down & platform::kInputUp) {
-                        save_input = shell::ShellInput::Up;
-                        has_save_input = true;
-                    } else if (save_down & platform::kInputDown) {
-                        save_input = shell::ShellInput::Down;
-                        has_save_input = true;
-                    } else if (save_down & platform::kInputLeft) {
-                        save_input = shell::ShellInput::Left;
-                        has_save_input = true;
-                    } else if (save_down & platform::kInputRight) {
-                        save_input = shell::ShellInput::Right;
-                        has_save_input = true;
-                    }
-
-                    const shell::ShellAction save_action =
-                        has_save_input ? shell.handle(save_input) : shell::ShellAction();
-                    if (save_action.kind == shell::ShellActionKind::SaveGame) {
-                        const Status save_status = CommitSlotSave(
-                            game_backend, save_action.slot, view.stage().session());
-                        if (save_status == Status::Ok) {
-                            shell.notifySaveDone();
-                            // 只重查占用：bindPack 会重绑包 / 全局 / 后端，摧毁运行中的会话
-                            bool occupied[3] = {false, false, false};
-                            for (int i = 0; i < 3; ++i) {
-                                bool value = false;
-                                if (game_backend.Exists("slot_" + std::to_string(i), value) !=
-                                    Status::Ok) {
-                                    warning = "槽位状态读取失败，读取页显示为空";
-                                    backend.log(warning.c_str());
-                                }
-                                occupied[i] = value;
-                            }
-                            shell.setSlotOccupancy(occupied[0], occupied[1], occupied[2]);
-                        } else {
-                            shell.notifySaveFailed("存档写入失败");
-                        }
-                    }
-                    // Shell 在 SaveGame 成功 notifySaveDone / Cancel 后都已切回 Game
-                    if (shell.view().mode == shell::ShellMode::Game) {
-                        break;
-                    }
-                    shell_renderer.render(shell.view());
-                    backend.present();
-                }
-                // 本帧不再把菜单前的旧 down 喂给 VnView / mPace
-                continue;
             }
 
             view.update(down, dt);
-            // 系统动作不回 core、不写存档；本帧立即退出游戏循环，按正常返回交给宿主。
+            // 系统动作不回 core。save:N 在当前会话内落盘后继续；load:N / quit 退出循环
+            // 交宿主分派（load:N 需按槽重启会话，quit 结束应用）。
             if (!system_action.empty()) {
-                break;
+                const int save_slot = slotFromAction(system_action, "save:");
+                if (save_slot >= 0) {
+                    const Status save_status = CommitSlotSave(
+                        game_backend, save_slot, view.stage().session());
+                    if (save_status != Status::Ok) {
+                        warning = "存档写入失败";
+                        backend.log(warning.c_str());
+                    } else {
+                        backend.log("G6 SAVE ok");
+                    }
+                    system_action.clear();
+                    if (view.isFinished()) {
+                        break;
+                    }
+                    view.render();
+                    backend.present();
+                    continue;
+                }
+                break; // load:N / quit / 未知动作：交宿主按字符串分派
             }
-            collectProgress(graph, view.stage(), seen_cgs, read_nodes);
             if (view.isFinished()) {
                 break;
             }
             view.render();
             backend.present();
-        }
-
-        std::string ending_id;
-        if (view.stage().kind() == StepResult::Kind::Ended) {
-            ending_id = view.stage().endingId();
-        }
-        const Status status = CommitEndingToGlobal(game_backend, global, ending_id,
-                                                   seen_cgs, read_nodes);
-        if (status != Status::Ok) {
-            warning = "进度落盘失败，本次记录仅保留在内存中";
-            backend.log(warning.c_str());
         }
         returned_to_title = true;
     }
@@ -675,7 +621,6 @@ int main(int argc, char **argv) {
     shell::Shell shell(*settings_backend);
 
     std::unique_ptr<SaveBackend> game_backend;
-    GlobalState global;
     if (validation_warnings > 0) {
         const std::string warnings_log =
             "V1 warnings=" + std::to_string(validation_warnings);
@@ -698,10 +643,9 @@ int main(int argc, char **argv) {
                  fatal_message.empty() ? "启动失败" : fatal_message);
         result = 1;
     } else {
-        // 单包回退时 boot 直接进 Title，需要在这里先绑该包的存档
+        // 单包回退时 boot 直接进 Title，需要在这里先绑该包的存档后端
         if (shell.view().mode == shell::ShellMode::Title && !packs.empty()) {
-            bindPack(shell, packs[0], save_path, storage_ok, backend,
-                     game_backend, global, warning);
+            bindPack(packs[0], save_path, storage_ok, backend, game_backend, warning);
         }
 
         // 标题背景：约定 assetId "title_bg"，未注册时保持纯色（向后兼容）
@@ -715,7 +659,7 @@ int main(int argc, char **argv) {
             }
         }
         ShellViewRenderer shell_renderer(renderer, font_handle, title_bg_path);
-        // boot=game 的一次性动作必须先取走：晚于 enterLoadGame/enterSaveGame
+        // boot=game 的一次性动作必须先取走：晚于任何 Shell 模式切换
         // 会让 pending_start_ 与 Shell 当前模式分叉，下一次输入误启动游戏。
         shell::ShellAction pending_start = shell.consumePendingStart();
         while (backend.running()) {
@@ -766,14 +710,13 @@ int main(int argc, char **argv) {
                 if (prev_mode == shell::ShellMode::PackSelect &&
                     shell.view().mode == shell::ShellMode::Title &&
                     prev_cursor < packs.size()) {
-                    bindPack(shell, packs[prev_cursor], save_path, storage_ok, backend,
-                             game_backend, global, warning);
+                    bindPack(packs[prev_cursor], save_path, storage_ok, backend,
+                             game_backend, warning);
                 }
                 if (action.kind == shell::ShellActionKind::Quit) {
                     break;
                 }
-                if (action.kind == shell::ShellActionKind::StartGame ||
-                    action.kind == shell::ShellActionKind::LoadGame) {
+                if (action.kind == shell::ShellActionKind::StartGame) {
                     const GamePack *pack = findPack(packs, action.pack_root);
                     if (font_handle == nullptr) {
                         // VnView 的测宽 / wrapText 依赖有效字体：无字体不得进入游戏循环
@@ -783,25 +726,48 @@ int main(int argc, char **argv) {
                         fatal_message = "选中的游戏包不可用";
                         fatal = true;
                     } else {
-                        // StartGame / LoadGame 统一按 action.pack_root 绑定；
-                        // bindPack 可重复调用，skip-Title 路径也在此完成首次绑定。
-                        bindPack(shell, *pack, save_path, storage_ok, backend,
-                                 game_backend, global, warning);
+                        // 平台化收缩：游戏内 save:N / load:N 由包自绘菜单的系统动作触发，
+                        // Shell 不再产出 LoadGame。load:N 在同一循环内按槽重启会话。
+                        int next_slot = -1; // -1 = 新游戏；>=0 = 读档槽
                         std::string system_action;
-                        if (!runGame(backend, renderer, font_handle, provider, *pack,
-                                     action.slot, *settings_backend, *game_backend,
-                                     global, warning, fatal_message, system_action,
-                                     shell, shell_renderer)) {
-                            fatal = true;
-                        } else {
-                            shell.setGlobalState(global);
-                            if (system_action == "load") {
-                                shell.enterLoadGame();
-                            } else if (system_action == "quit") {
-                                break; // 包内退出：正常结束，不写 fatal
-                            } else {
-                                shell.notifyGameReturned();
+                        const GamePack *active_pack = pack;
+                        bool quit_requested = false;
+                        for (;;) {
+                            // bindPack 可重复调用；skip-Title 路径也在此完成首次绑定
+                            bindPack(*active_pack, save_path, storage_ok, backend,
+                                     game_backend, warning);
+                            system_action.clear();
+                            if (!runGame(backend, renderer, font_handle, provider,
+                                         *active_pack, next_slot, *settings_backend,
+                                         *game_backend, warning, fatal_message,
+                                         system_action, shell)) {
+                                fatal = true;
+                                break;
                             }
+                            const int load_slot = slotFromAction(system_action, "load:");
+                            if (load_slot >= 0) {
+                                bool occupied = false;
+                                if (game_backend->Exists(
+                                        "slot_" + std::to_string(load_slot),
+                                        occupied) != Status::Ok || !occupied) {
+                                    // 空槽读取：按设计稿 §6.4 留在当前界面（回标题），不进游戏
+                                    warning = "槽位为空，无法读取";
+                                    backend.log(warning.c_str());
+                                    shell.notifyGameReturned();
+                                    break;
+                                }
+                                next_slot = load_slot;
+                                continue; // 按槽重启会话
+                            }
+                            if (system_action == "quit") {
+                                quit_requested = true; // 包内退出：正常结束
+                                break;
+                            }
+                            shell.notifyGameReturned();
+                            break;
+                        }
+                        if (quit_requested) {
+                            break; // 退出外壳层 while，不写 fatal
                         }
                     }
                 }

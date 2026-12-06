@@ -22,14 +22,6 @@ void drawLine(SDL_Renderer *ren, TTF_Font *font, const std::string &text,
     drawText(ren, font, text.c_str(), x, y, color);
 }
 
-void drawLines(SDL_Renderer *ren, TTF_Font *font,
-               const std::vector<std::string> &lines, int y, int line_h,
-               SDL_Color color) {
-    for (size_t i = 0; i < lines.size(); ++i) {
-        drawLine(ren, font, lines[i], kTextX, y + static_cast<int>(i) * line_h, color);
-    }
-}
-
 // 提示/错误按像素宽度折行，从底部往上排，避免长串超出屏幕
 void drawFooter(SDL_Renderer *ren, TTF_Font *font, const std::string &text,
                 SDL_Color color) {
@@ -113,17 +105,13 @@ void ShellViewRenderer::render(const shell::ShellView &view) {
         drawLine(mRen, mFont, view.pack_title, kTextX, kTitleY, kTitleColor);
     }
 
-    if (view.mode == shell::ShellMode::Gallery) {
-        drawLines(mRen, mFont, view.gallery_lines, kListY, 38, kItemColor);
-    } else if (view.mode == shell::ShellMode::Credits) {
-        drawLines(mRen, mFont, view.credit_lines, kListY, 46, kItemColor);
-    } else {
-        for (size_t i = 0; i < view.items.size(); ++i) {
-            const std::string line = (i == view.cursor ? "> " : "  ") + view.items[i];
-            drawLine(mRen, mFont, line, kTextX,
-                     kListY + static_cast<int>(i) * kLineH,
-                     i == view.cursor ? kCursorColor : kItemColor);
-        }
+    // 平台化收缩：通用页只画平台菜单项（新游戏 / 设置 / 退出、包列表、设置项）。
+    // 游戏内读取 / 鉴赏 / 制作人员页由包自绘，Shell 不再持有这些模式。
+    for (size_t i = 0; i < view.items.size(); ++i) {
+        const std::string line = (i == view.cursor ? "> " : "  ") + view.items[i];
+        drawLine(mRen, mFont, line, kTextX,
+                 kListY + static_cast<int>(i) * kLineH,
+                 i == view.cursor ? kCursorColor : kItemColor);
     }
 
     if (!view.error.empty()) {

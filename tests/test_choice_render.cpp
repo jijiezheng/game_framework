@@ -133,27 +133,43 @@ TEST(choice_render_rect_extreme_subtraction_degrades_safely) {
 
 TEST(choice_render_system_action_whitelist) {
     ContentView view;
-    view.interaction.choice_actions = {"", "load", "quit", "jump"};
+    view.interaction.choice_actions = {"", "quit", "load:0", "save:2"};
     CHECK(SystemActionFor(view, 0).empty());
-    CHECK(SystemActionFor(view, 1) == "load");
-    CHECK(SystemActionFor(view, 2) == "quit");
-    CHECK(SystemActionFor(view, 3).empty());
+    CHECK(SystemActionFor(view, 1) == "quit");
+    CHECK(SystemActionFor(view, 2) == "load:0");
+    CHECK(SystemActionFor(view, 3) == "save:2");
 }
 
 TEST(choice_render_system_action_out_of_range) {
     ContentView view;
-    view.interaction.choice_actions = {"load", "quit"};
+    view.interaction.choice_actions = {"load:0", "quit"};
     CHECK(SystemActionFor(view, 99).empty());
 }
 
 TEST(choice_render_system_action_unknown_falls_back) {
     ContentView view;
-    view.interaction.choice_actions = {"save", "LOAD", "loadx", "quit_now"};
-    CHECK(SystemActionFor(view, 0).empty());
-    CHECK(SystemActionFor(view, 1).empty());
-    CHECK(SystemActionFor(view, 2).empty());
-    CHECK(SystemActionFor(view, 3).empty());
+    view.interaction.choice_actions = {
+        "load", "save", "LOAD:0", "loadx", "quit_now",
+        "load:3", "save:-1", "load:x", "save:10", "load:01"};
+    for (size_t i = 0; i < 10; ++i) {
+        CHECK(SystemActionFor(view, i).empty());
+    }
 
     view.interaction.choice_actions.clear();
     CHECK(SystemActionFor(view, 0).empty());
+}
+
+TEST(choice_render_system_action_slot_whitelist_all_slots) {
+    ContentView view;
+    view.interaction.choice_actions = {
+        "load:0", "load:1", "load:2",
+        "save:0", "save:1", "save:2"};
+    for (size_t i = 0; i < 3; ++i) {
+        CHECK(SystemActionFor(view, i) ==
+              (std::string("load:") + static_cast<char>('0' + i)));
+    }
+    for (size_t i = 3; i < 6; ++i) {
+        CHECK(SystemActionFor(view, i) ==
+              (std::string("save:") + static_cast<char>('0' + (i - 3))));
+    }
 }

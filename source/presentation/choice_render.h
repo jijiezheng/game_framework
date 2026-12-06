@@ -123,12 +123,29 @@ inline bool ShowMapChoiceLabel(const ContentView &view, const std::string &label
     return true;
 }
 
+// 系统动作白名单：quit 精确匹配；save:N / load:N 的 N 必须是 0..2 单字符数字。
+// 无参数形式（"load"/"save"）、越界槽、多位数、大小写变体一律返回空串，
+// 由调用方按普通选项处理，不 Fatal。
+inline bool IsSlottedSystemAction(const std::string &action) {
+    if (action.size() != 6) {
+        return false;
+    }
+    if (action[0] != 's' || action[1] != 'a' || action[2] != 'v' ||
+        action[3] != 'e' || action[4] != ':') {
+        if (action[0] != 'l' || action[1] != 'o' || action[2] != 'a' ||
+            action[3] != 'd' || action[4] != ':') {
+            return false;
+        }
+    }
+    return action[5] >= '0' && action[5] <= '2';
+}
+
 inline std::string SystemActionFor(const ContentView &view, std::size_t index) {
     if (index >= view.interaction.choice_actions.size()) {
         return std::string();
     }
     const std::string &action = view.interaction.choice_actions[index];
-    if (action == "load" || action == "quit") {
+    if (action == "quit" || IsSlottedSystemAction(action)) {
         return action;
     }
     return std::string();

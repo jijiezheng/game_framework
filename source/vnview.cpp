@@ -99,6 +99,23 @@ VnView::~VnView() {
     mTextures.clear();
 }
 
+// 注入后重建基线：不重置打字机进度，仅让后续绘制 / 换页用替换后的行。
+void VnView::setPlatformBindings(const std::map<std::string, std::string> &values) {
+    mPlatformBindings = values;
+    syncBoundLines();
+}
+
+// 按当前 Stage 显示行 + 平台注入值重建替换后的行基线。
+// 必须与打字机 configure 同点调用：三处 configure 全部改读 boundDisplayLines()。
+void VnView::syncBoundLines() {
+    const std::vector<std::string> &lines = mStage.displayLines();
+    mBoundLines.clear();
+    mBoundLines.reserve(lines.size());
+    for (size_t i = 0; i < lines.size(); ++i) {
+        mBoundLines.push_back(presentation::ApplyBindings(lines[i], mPlatformBindings));
+    }
+}
+
 bool VnView::load(const Graph &graph) {
     const bool ok = mStage.load(graph);
     if (!ok) {
@@ -108,8 +125,9 @@ bool VnView::load(const Graph &graph) {
     printf("VNView: nodes=%zu edges=%zu entry=%s\n", graph.nodes.size(),
            graph.edges.size(), graph.entry_node_id.c_str());
     // 首帧对齐基线：即使玩家第一帧就按 A，也不会因默认 total=0 直接翻页
+    syncBoundLines();
     mTypewriter.configure(presentation::PageCharCount(
-        mStage.displayLines(), mStage.page(), mStage.pageSize()));
+        boundDisplayLines(), mStage.page(), mStage.pageSize()));
     mLastNodeId = mStage.nodeId();
     mLastPage = mStage.page();
     // 不变量：update() 对 NeedChoice / Ended / Error 在换页检测之前提前返回，
@@ -252,8 +270,9 @@ void VnView::update(platform::InputMask down, float dt) {
     const std::size_t page = mStage.page();
     const bool changed = (node_id != mLastNodeId || page != mLastPage);
     if (changed) {
+        syncBoundLines();
         mTypewriter.configure(presentation::PageCharCount(
-            mStage.displayLines(), page, mStage.pageSize()));
+            boundDisplayLines(), page, mStage.pageSize()));
         mLastNodeId = node_id;
         mLastPage = page;
     }
@@ -311,8 +330,9 @@ bool VnView::onAfterRestore(const StepResult &step) {
     mSystemActionMissingLogged = false;
     // 恢复页由行游标定位，打字机必须先按该页重配，再全显；否则下一帧
     // update() 会用旧页的基线重新 configure，把全显状态清掉。
+    syncBoundLines();
     mTypewriter.configure(presentation::PageCharCount(
-        mStage.displayLines(), mStage.page(), mStage.pageSize()));
+        boundDisplayLines(), mStage.page(), mStage.pageSize()));
     mLastNodeId = mStage.nodeId();
     mLastPage = mStage.page();
     revealAllText();
@@ -601,7 +621,7 @@ void VnView::renderBody() {
     const size_t page_size = mStage.pageSize();
     const size_t start = mStage.page() * page_size;
     const SDL_Color body = {234, 238, 248, 255};
-    const std::vector<std::string> &lines = mStage.displayLines();
+    const std::vector<std::string> &lines = boundDisplayLines();
     // 页内 revealed 必须换成全局序号再截断，否则多页时会取错前缀
     const std::vector<std::string> visible =
         presentation::VisiblePrefix(lines, revealedCharIndex());
@@ -673,7 +693,7 @@ void VnView::renderChoices() {
             if (mapped.w <= 0 || mapped.h <= 0) {
                 continue;
             }
-            std::string label = view.label;
+            std::string label = boundLabel(view.label);
             if (!view.selectable && !view.locked_hint.empty()) {
                 label += "（" + view.locked_hint + "）";
             }
@@ -728,7 +748,7 @@ void VnView::renderChoices() {
         }
 
         std::string label = selected ? "\xE2\x96\xB6 " : "   ";
-        label += view.label;
+        label += boundLabel(view.label);
         if (!view.selectable && !view.locked_hint.empty()) {
             label += "  （" + view.locked_hint + "）";
         }

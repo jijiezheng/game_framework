@@ -7,7 +7,6 @@
 #include <json.hpp>
 
 #include <cstddef>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -23,14 +22,15 @@ struct PackDescriptor {
     std::string block_reason;   // 单行摘要，如 "[E] PACK_ENTRY_UNREADABLE script/x.json"
 };
 
+// 平台化收缩：Shell 只持有平台级模式，不再承载游戏内读取 / 存档 / 鉴赏 / 制作人员 UI。
 enum class ShellMode {
-    Boot, PackSelect, Title, LoadGame, Gallery, Settings, Credits, Game, Fatal, SaveGame
+    Boot, PackSelect, Title, Settings, Game, Fatal
 };
 
 enum class ShellInput { Up, Down, Left, Right, Confirm, Cancel };
 
 // 必须先于 ShellAction 定义：ShellAction::kind 使用本类型
-enum class ShellActionKind { None, StartGame, LoadGame, Quit, SaveGame };
+enum class ShellActionKind { None, StartGame, Quit };
 
 struct ShellAction {
     ShellActionKind kind = ShellActionKind::None;
@@ -60,9 +60,8 @@ struct ShellView {
 namespace detail {
 
 // 命名空间作用域的 const 对象具有内部链接，头文件被多个 TU include 不会违反 ODR
-const char *const kTitleItems[] = {"新游戏", "读取", "鉴赏", "设置", "制作人员", "退出"};
-const size_t kTitleItemCount = 6;
-const size_t kLoadItemCount = 3;
+const char *const kTitleItems[] = {"新游戏", "设置", "退出"};
+const size_t kTitleItemCount = 3;
 
 inline std::vector<std::string> TitleItems() {
     return std::vector<std::string>(kTitleItems, kTitleItems + kTitleItemCount);
@@ -154,12 +153,6 @@ class Shell {
         packs_ = packs;
         selected_pack_root_.clear();
         pending_start_ = false;
-        slot_occupied_[0] = false;
-        slot_occupied_[1] = false;
-        slot_occupied_[2] = false;
-        // 鉴赏数据按包隔离：重新 boot 不得残留上一个包的全局状态
-        global_ = GlobalState();
-        RebuildGalleryLines();
         error.clear();
 
         if (packs.empty()) {
@@ -241,23 +234,9 @@ class Shell {
         return ShellAction();
     }
 
-    void setGlobalState(const GlobalState &global) {
-        global_ = global;
-        RebuildGalleryLines();
-    }
-
     // 平台层展示用提示（存储降级警告等）；不参与状态机决策，EnterTitle 会清空
     void setHint(const std::string &hint) {
         view_.hint = hint;
-    }
-
-    void setSlotOccupancy(bool slot0, bool slot1, bool slot2) {
-        slot_occupied_[0] = slot0;
-        slot_occupied_[1] = slot1;
-        slot_occupied_[2] = slot2;
-        if (view_.mode == ShellMode::LoadGame || view_.mode == ShellMode::SaveGame) {
-            RebuildLoadItems();
-        }
     }
 
     void notifyGameReturned() {
@@ -276,40 +255,6 @@ class Shell {
         action.kind = ShellActionKind::StartGame;
         action.pack_root = selected_pack_root_;
         return action;
-    }
-
-    // 仅游戏内有效：打开槽位选择读取菜单，等待 Confirm 产出 LoadGame 动作
-    void enterLoadGame() {
-        if (view_.mode != ShellMode::Game) {
-            return;
-        }
-        view_.mode = ShellMode::LoadGame;
-        RebuildLoadItems();
-        view_.cursor = 0;
-        view_.error.clear();
-        view_.hint = "A: 读取　B: 返回";
-    }
-
-    // 仅游戏内有效：打开槽位选择保存菜单，等待 Confirm 产出 SaveGame 动作
-    void enterSaveGame() {
-        if (view_.mode != ShellMode::Game) {
-            return;
-        }
-        view_.mode = ShellMode::SaveGame;
-        RebuildLoadItems();
-        view_.cursor = 0;
-        view_.error.clear();
-        view_.hint = "A: 保存　B: 返回";
-    }
-
-    // 平台层落盘成功后调用：回到游戏并清掉菜单状态
-    void notifySaveDone() {
-        EnterGame();
-    }
-
-    // 平台层落盘失败后调用：保留菜单并显示错误原因
-    void notifySaveFailed(const std::string &reason) {
-        view_.error = reason;
     }
 
     const ShellView &view() const {
@@ -394,72 +339,20 @@ class Shell {
         backend_.Save("settings", detail::DumpSettings(view_.settings));
     }
 
-    void RebuildGalleryLines() {
-        view_.gallery_lines.clear();
-        for (std::set<std::string>::const_iterator it = global_.unlocked_endings.begin();
-             it != global_.unlocked_endings.end(); ++it) {
-            view_.gallery_lines.push_back("结局: " + *it);
-        }
-        for (std::set<std::string>::const_iterator it = global_.seen_cgs.begin();
-             it != global_.seen_cgs.end(); ++it) {
-            view_.gallery_lines.push_back("CG: " + *it);
-        }
-        for (std::set<std::string>::const_iterator it = global_.read_nodes.begin();
-             it != global_.read_nodes.end(); ++it) {
-            view_.gallery_lines.push_back("已读: " + *it);
-        }
-    }
-
-    const PackDescriptor *SelectedPack() const {
-        for (size_t i = 0; i < packs_.size(); ++i) {
-            if (packs_[i].root == selected_pack_root_) {
-                return &packs_[i];
-            }
-        }
-        return nullptr;
-    }
-
-    void RebuildCreditLines() {
-        view_.credit_lines.clear();
-        const PackDescriptor *pack = SelectedPack();
-        if (pack == nullptr) {
-            return;
-        }
-        if (pack->credits.empty()) {
-            view_.credit_lines.push_back(pack->title);
-            view_.credit_lines.push_back("框架署名: M4 Shell Framework");
-            return;
-        }
-        for (size_t i = 0; i < pack->credits.size(); ++i) {
-            view_.credit_lines.push_back(pack->credits[i].role + ": " + pack->credits[i].name);
-        }
-    }
-
-    void RebuildLoadItems() {
-        view_.items.clear();
-        for (size_t i = 0; i < detail::kLoadItemCount; ++i) {
-            view_.items.push_back("槽位 " + std::to_string(i + 1) + " - " +
-                                  (slot_occupied_[i] ? "已保存" : "空"));
-        }
-    }
-
     void SelectPack(size_t index) {
         selected_pack_root_ = packs_[index].root;
         view_.pack_title = packs_[index].title;
-        RebuildCreditLines();
     }
 
     void EnterTitle() {
         view_.mode = ShellMode::Title;
         view_.items = detail::TitleItems();
         view_.cursor = 0;
-        view_.gallery_lines.clear();
-        view_.credit_lines.clear();
         view_.error.clear();
         view_.hint.clear();
     }
 
-    // 从标题新游戏 / 读取 / 保存返回游戏态的统一入口
+    // 从标题新游戏返回游戏态的统一入口
     void EnterGame() {
         view_.mode = ShellMode::Game;
         view_.items.clear();
@@ -495,55 +388,20 @@ class Shell {
                         action.pack_root = selected_pack_root_;
                         EnterGame();
                         break;
-                    case 1: // 读取
-                        view_.mode = ShellMode::LoadGame;
-                        RebuildLoadItems();
-                        view_.cursor = 0;
-                        break;
-                    case 2: // 鉴赏
-                        view_.mode = ShellMode::Gallery;
-                        view_.items.clear();
-                        view_.cursor = 0;
-                        RebuildGalleryLines();
-                        break;
-                    case 3: // 设置
+                    case 1: // 设置
                         view_.mode = ShellMode::Settings;
                         view_.cursor = 0;
                         RefreshSettingsItems();
                         view_.hint = "A: 数值 +1 / 切换自动推进　B: 保存并返回";
                         break;
-                    case 4: // 制作人员
-                        view_.mode = ShellMode::Credits;
-                        view_.items.clear();
-                        view_.cursor = 0;
-                        RebuildCreditLines();
-                        break;
-                    case 5: // 退出
+                    case 2: // 退出
                         action.kind = ShellActionKind::Quit;
                         break;
                     default:
                         break;
                 }
                 break;
-            case ShellMode::LoadGame:
-                if (view_.cursor < detail::kLoadItemCount && slot_occupied_[view_.cursor]) {
-                    action.kind = ShellActionKind::LoadGame;
-                    action.pack_root = selected_pack_root_;
-                    action.slot = static_cast<int>(view_.cursor);
-                    EnterGame();
-                }
-                break;
-            case ShellMode::SaveGame:
-                if (view_.cursor < detail::kLoadItemCount) {
-                    action.kind = ShellActionKind::SaveGame;
-                    action.pack_root = selected_pack_root_;
-                    action.slot = static_cast<int>(view_.cursor);
-                    // 停留在 SaveGame，由平台层落盘后决定 notifySaveDone/Failed
-                }
-                break;
-            case ShellMode::Gallery:
             case ShellMode::Settings:
-            case ShellMode::Credits:
             case ShellMode::Game:
             case ShellMode::Boot:
             case ShellMode::Fatal:
@@ -554,21 +412,9 @@ class Shell {
     }
 
     void OnCancel() {
-        switch (view_.mode) {
-            case ShellMode::Settings:
-                SaveSettings();
-                EnterTitle();
-                break;
-            case ShellMode::LoadGame:
-            case ShellMode::Gallery:
-            case ShellMode::Credits:
-                EnterTitle();
-                break;
-            case ShellMode::SaveGame:
-                EnterGame();
-                break;
-            default:
-                break;
+        if (view_.mode == ShellMode::Settings) {
+            SaveSettings();
+            EnterTitle();
         }
     }
 
@@ -577,8 +423,6 @@ class Shell {
     std::vector<PackDescriptor> packs_;
     std::string selected_pack_root_;
     bool pending_start_ = false;
-    bool slot_occupied_[3];
-    GlobalState global_;
 };
 
 } // namespace shell

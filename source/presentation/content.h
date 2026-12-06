@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -170,6 +171,8 @@ struct InteractionView {
     std::string choice_style = "list";
     std::string map_asset_id;
     std::vector<std::string> choice_actions;
+    // 占位符文本（必须形如 "{...}"）→ 平台数据源键；由宿主在渲染前注入实际值
+    std::map<std::string, std::string> platform_bindings;
     bool allow_skip = true;
     bool allow_auto = true;
     bool allow_history = true;
@@ -666,6 +669,22 @@ inline InteractionView parseInteraction(const json &root) {
     }
     out.map_asset_id = detail::str(*interaction, "mapAssetId");
     out.choice_actions = detail::stringArray(*interaction, "choiceActions");
+    // platformBindings：占位符 → 数据源键。只接受形如 "{...}" 的键（内部不得再含花括号）
+    // 与字符串值；其余条目静默忽略，与"未知字段一律忽略"的契约一致。
+    const json *bindings = member(*interaction, "platformBindings");
+    if (bindings != nullptr && bindings->is_object()) {
+        for (json::const_iterator it = bindings->begin(); it != bindings->end(); ++it) {
+            const std::string &key = it.key();
+            if (key.size() < 3 || key[0] != '{' || key[key.size() - 1] != '}' ||
+                key.find('{', 1) != std::string::npos ||
+                key.find('}', 1) != key.size() - 1) {
+                continue;
+            }
+            if (it.value().is_string()) {
+                out.platform_bindings[key] = it.value().get<std::string>();
+            }
+        }
+    }
     out.allow_skip = detail::boolean(*interaction, "allowSkip", true);
     out.allow_auto = detail::boolean(*interaction, "allowAuto", true);
     out.allow_history = detail::boolean(*interaction, "allowHistory", true);

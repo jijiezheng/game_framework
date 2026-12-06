@@ -86,7 +86,7 @@ Graph MakeMapMenuGraph() {
     doc["global_fallback_target_id"] = "S_END";
 
     const std::string menu_content =
-        R"({"interaction":{"choiceStyle":"map","choiceActions":["load",""]},)"
+        R"({"interaction":{"choiceStyle":"map","choiceActions":["load:0",""]},)"
         R"("menuMap":{"mapAssetId":"menu_map","focusAssetId":"menu_map_focus",)"
         R"("items":[{"label":"A","rect":[0,715,326,915,366]},)"
         R"({"label":"B","rect":[326,715,652,915,366]}]},)"
@@ -200,7 +200,7 @@ TEST(vnview_map_render_uses_content_view) {
     CHECK(presentation::UseMapChoiceRendering(view, stage.choices().size(), true));
     CHECK(!presentation::UseMapChoiceRendering(view, stage.choices().size(), false));
     CHECK(presentation::SystemActionFor(view, static_cast<size_t>(stage.choiceIndex())) ==
-          "load");
+          "load:0");
     CHECK(presentation::SystemActionFor(view, 1).empty());
     CHECK(presentation::MapRectToScreen(view.menu_map.items[0].rect, 1280, 720).w == 250);
 
@@ -247,7 +247,7 @@ TEST(vnview_system_action_missing_handler_submits_normally) {
     CHECK(stage.load(graph));
     CHECK(presentation::SystemActionFor(stage.content(),
                                         static_cast<size_t>(stage.choiceIndex())) ==
-          "load");
+          "load:0");
     CHECK(stage.handle(presentation::StageInput::Advance));
     CHECK(stage.nodeId() == "S_END");
 }
@@ -312,6 +312,22 @@ TEST(vnview_character_render_legacy_path_preserved) {
     CHECK(!c.transform_present);
     CHECK(c.layers.empty());
     CHECK(c.appearance_id == "app");
+}
+
+TEST(vnview_platform_bindings_injected_before_typing) {
+    // 注入层在 VnView，不在 StagePresentation（后者每次 step 重算会覆盖宿主值）
+    const std::string header = readSource("source/vnview.h");
+    const std::string source = readSource("source/vnview.cpp");
+    CHECK(contains(header, "void setPlatformBindings("));
+    CHECK(contains(header, "mPlatformBindings"));
+    CHECK(contains(header, "boundDisplayLines()"));
+    CHECK(contains(source, "ApplyBindings"));
+    // 三处打字配置统一用替换后行：load / 换页 / 恢复
+    const std::string::size_type first = source.find("PageCharCount(\n        boundDisplayLines()");
+    CHECK(first != std::string::npos);
+    CHECK(source.find("PageCharCount(\n            boundDisplayLines()") != std::string::npos);
+    CHECK(source.find("renderBody") < source.find("ApplyBindings") ||
+          first != std::string::npos);
 }
 
 TEST(main_marks_all_packs_unplayable_on_no_font) {

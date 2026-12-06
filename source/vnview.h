@@ -20,6 +20,7 @@
 #include "core/graph.h"
 #include "platform/platform_backend.h"
 #include "presentation/background_fade.h"
+#include "presentation/platform_bindings.h"
 #include "presentation/character_layout.h"
 #include "presentation/reading_pace.h"
 #include "presentation/screen_flash.h"
@@ -74,6 +75,16 @@ public:
         mSystemActionContext = context;
     }
 
+    // 注入占位符 → 平台数据值的映射并立即重建显示行基线。
+    // 宿主在 load / onAfterRestore 之后调用；替换后的显示行同时供打字机配置与
+    // 正文绘制，避免字数错位。注入时机晚于 load 时用本方法补齐替换。
+    void setPlatformBindings(const std::map<std::string, std::string> &values);
+
+    // 选项 label 的占位符替换（与正文同一份注入数据）
+    std::string boundLabel(const std::string &label) const {
+        return presentation::ApplyBindings(label, mPlatformBindings);
+    }
+
     // 立即全显当前页：只触发本页范围内的 at_char cue，不翻页
     void revealAllText();
 
@@ -95,6 +106,9 @@ private:
     void *mResolveContext;
     SystemActionFn mSystemAction = nullptr;
     void *mSystemActionContext = nullptr;
+    // 平台数据注入：占位符 → 实际值；生命周期覆盖一次 runGame
+    std::map<std::string, std::string> mPlatformBindings;
+    std::vector<std::string> mBoundLines;
     // 无 handler 的缺失日志按一次确认按压节流，避免按住 A 时逐帧刷屏
     bool mSystemActionMissingLogged = false;
     std::map<std::string, SDL_Texture *> mTextures;
@@ -128,6 +142,10 @@ private:
     presentation::TimedDelayDiagnosticState mTimedDelayDiag;
 
     // 页内 revealed 换算成 Stage/VisiblePrefix 使用的全局 UTF-8 字符序号
+    // 平台数据替换后的显示行；与打字机配置、正文绘制共用同一份基线
+    const std::vector<std::string> &boundDisplayLines() const { return mBoundLines; }
+    void syncBoundLines();
+
     std::size_t revealedCharIndex() const;
     // 三处绘制（背景 / CG / 立绘）共用的纹理缓存与负缓存
     SDL_Texture *textureForAsset(const std::string &asset_id, const char *kind);

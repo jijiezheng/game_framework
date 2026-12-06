@@ -10,6 +10,8 @@
 
 框架与游戏包已完全解耦，M0–M7a 全部完成：host **220/220 单测通过**、Switch 默认构建 EXIT=0、**真机验收通过**（主菜单图片背景、游戏内真实背景/立绘、BGM/SE/人声台词、存档恢复、解耦部署均正常）。当前无阻塞项；后续方向是桌面/Web 后端与剩余 M7 演出能力。
 
+**平台化收缩（2026-12-06，M7a 后续）**：框架已收缩为平台启动器——通用标题页只保留「新游戏 / 设置 / 退出」，读取 / 鉴赏 / 制作人员由各游戏包自绘；`interaction.choiceActions` 白名单改为 `quit` / `save:N` / `load:N`（N=0..2），框架不再主动收集结局 / CG / 已读。新增 `interaction.platformBindings` 占位符注入供包自绘页查询槽位状态（`global.*` 首版为空串）。当前 host **410/410 通过**、Switch clean build EXIT=0；新行为待真机按 `switch-verification-checklist.md` §2.2 / §7 / §7a 复验。包侧需把旧 `"load"` 迁移为 `load:N`（见 `docs/galgame-authoring-guide.md` §13.7）。
+
 ---
 
 ## 1. 已确立的架构共识（最重要的部分）
