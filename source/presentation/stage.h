@@ -352,6 +352,15 @@ public:
         return static_cast<int>(mContent.dialogue.auto_delay_ms);
     }
 
+    // timed + NeedAdvance 且未抑制，但 delay 非正/非有限（解析为 -1）：
+    // 供表现层按节点节流诊断，不参与自动推进决策。
+    bool timedAutoDelayInvalid() const {
+        return mStep.node_kind == "timed" &&
+               mStep.kind == StepResult::Kind::NeedAdvance &&
+               !mTimedRestoreSuppressed &&
+               mContent.dialogue.auto_delay_ms <= 0;
+    }
+
     bool timedRestoreSuppressed() const {
         return mTimedRestoreSuppressed;
     }

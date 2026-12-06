@@ -147,8 +147,8 @@ inline bool ShouldRenderFlash(const std::string &type) {
     return type == "flash";
 }
 
-// 队列项：颜色 + 原始 ms 进度。duration_ms<=0 表示"渲染一帧即清"，
-// shown 用于保证这类闪光至少被 render 看到一次再出队。
+// 队列项：颜色 + 原始 ms 进度。duration_ms<=0 表示"渲染一帧即清"；
+// shown 表示队首已完成首帧推进，保证所有正时长闪光也至少被 render 看到一次。
 struct FlashCue {
     RgbColor color;
     int elapsed_ms;
@@ -195,6 +195,7 @@ inline int FlashCueAlpha(const FlashCue &cue) {
 }
 
 // 用原始 ms 推进队首；一次调用最多消费一项，后续项不共享剩余时间（串行非叠加）。
+// 首帧只标记 shown 并推进可见 alpha，不出队；render 后下一次推进才允许出队。
 // 返回 true 表示队首本次出队。
 inline bool AdvanceFlashQueue(std::vector<FlashCue> &queue, int delta_ms) {
     if (queue.empty()) {
@@ -209,14 +210,21 @@ inline bool AdvanceFlashQueue(std::vector<FlashCue> &queue, int delta_ms) {
         front.shown = true;
         return false;
     }
-    const int step = delta_ms > 0 ? delta_ms : 0;
+    // 首帧推进到 alpha>0 的最小 ms（长时长时 1ms 会被整数除法取整为 0）；
+    // 即使 delta 已覆盖完整时长也留到下一帧出队。
+    const int min_first_step =
+        front.duration_ms / 255 + (front.duration_ms % 255 != 0 ? 1 : 0);
+    const int step = front.shown
+                         ? (delta_ms > 0 ? delta_ms : 0)
+                         : (delta_ms > min_first_step ? delta_ms : min_first_step);
     const long long next = static_cast<long long>(front.elapsed_ms) + step;
     front.elapsed_ms = next >= front.duration_ms ? front.duration_ms
                                                  : static_cast<int>(next);
-    if (front.elapsed_ms >= front.duration_ms) {
+    if (front.shown && front.elapsed_ms >= front.duration_ms) {
         queue.erase(queue.begin());
         return true;
     }
+    front.shown = true;
     return false;
 }
 
@@ -320,5 +328,34 @@ inline bool AdvanceTimedElapsed(int &elapsed_ms, int delta_ms, int threshold_ms)
     }
     return false;
 }
+
+// timed 节点非法 autoDelayMs 的日志节流：同一节点只记一次，换节点自动重置。
+// 宿主可直接断言状态标志/节点 id，无需捕获 stdout。
+class TimedDelayDiagnosticState {
+public:
+    bool shouldLog(const std::string &node_id) {
+        if (node_id != last_node_id_) {
+            last_node_id_ = node_id;
+            logged_ = false;
+        }
+        if (logged_) {
+            return false;
+        }
+        logged_ = true;
+        return true;
+    }
+
+    void reset() {
+        last_node_id_.clear();
+        logged_ = false;
+    }
+
+    bool logged() const { return logged_; }
+    const std::string &lastNodeId() const { return last_node_id_; }
+
+private:
+    std::string last_node_id_;
+    bool logged_ = false;
+};
 
 } // namespace presentation

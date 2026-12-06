@@ -197,6 +197,7 @@ TEST(stage_auto_delay_returns_value_for_timed) {
     CHECK(stage.nodeId() == "S_TIMED");
     CHECK(stage.kind() == StepResult::Kind::NeedAdvance);
     CHECK(stage.autoAdvanceDelayMs() == 500);
+    CHECK(!stage.timedAutoDelayInvalid());
 }
 
 TEST(stage_auto_delay_returns_minus_one_for_presentation) {
@@ -206,6 +207,7 @@ TEST(stage_auto_delay_returns_minus_one_for_presentation) {
     CHECK(stage.load(graph));
     CHECK(stage.nodeId() == "S_01");
     CHECK(stage.autoAdvanceDelayMs() == -1);
+    CHECK(!stage.timedAutoDelayInvalid());
 }
 
 TEST(stage_auto_delay_non_positive_returns_minus_one) {
@@ -215,6 +217,7 @@ TEST(stage_auto_delay_non_positive_returns_minus_one) {
     Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
     CHECK(stage.load(zero));
     CHECK(stage.autoAdvanceDelayMs() == -1);
+    CHECK(stage.timedAutoDelayInvalid());
 
     Graph missing = MakeTimedStageChain(
         "{\"dialogue\":{\"text\":\"a\"}}",
@@ -223,6 +226,7 @@ TEST(stage_auto_delay_non_positive_returns_minus_one) {
                         NoPlay, nullptr);
     CHECK(stage_missing.load(missing));
     CHECK(stage_missing.autoAdvanceDelayMs() == -1);
+    CHECK(stage_missing.timedAutoDelayInvalid());
 }
 
 TEST(stage_restore_suppresses_timed_auto) {
@@ -244,6 +248,7 @@ TEST(stage_restore_suppresses_timed_auto) {
     CHECK(restored.onAfterRestore(step));
     CHECK(restored.timedRestoreSuppressed());
     CHECK(restored.autoAdvanceDelayMs() == -1);
+    CHECK(!restored.timedAutoDelayInvalid()); // 恢复抑制不是非法 delay
 }
 
 TEST(stage_restore_suppression_released_after_advance) {

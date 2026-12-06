@@ -465,7 +465,10 @@ inline DialogueView parseDialogue(const json &root) {
             out.pacing_type = detail::str(*pacing, "type");
             const json *delay = member(*pacing, "autoDelayMs");
             if (delay != nullptr && delay->is_number()) {
-                out.auto_delay_ms = static_cast<long long>(delay->get<double>());
+                const double v = delay->get<double>();
+                if (std::isfinite(v)) {
+                    out.auto_delay_ms = static_cast<long long>(v);
+                }
             }
         }
         const json *events = member(*dialogue, "lineEvents");

@@ -119,6 +119,27 @@ TEST(parse_transition_color_field) {
               .scene.background.transition.color.empty());
 }
 
+TEST(parse_auto_delay_rejects_non_finite_values) {
+    nlohmann::json inf_doc;
+    inf_doc["dialogue"]["pacing"]["autoDelayMs"] =
+        std::numeric_limits<double>::infinity();
+    CHECK(presentation::detail::parseDialogue(inf_doc).auto_delay_ms == -1);
+
+    nlohmann::json neg_inf_doc;
+    neg_inf_doc["dialogue"]["pacing"]["autoDelayMs"] =
+        -std::numeric_limits<double>::infinity();
+    CHECK(presentation::detail::parseDialogue(neg_inf_doc).auto_delay_ms == -1);
+
+    nlohmann::json nan_doc;
+    nan_doc["dialogue"]["pacing"]["autoDelayMs"] =
+        std::numeric_limits<double>::quiet_NaN();
+    CHECK(presentation::detail::parseDialogue(nan_doc).auto_delay_ms == -1);
+
+    nlohmann::json finite_doc;
+    finite_doc["dialogue"]["pacing"]["autoDelayMs"] = 250.9;
+    CHECK(presentation::detail::parseDialogue(finite_doc).auto_delay_ms == 250);
+}
+
 TEST(parse_menu_map_fade_ms) {
     nlohmann::json doc;
     doc["menuMap"]["mapAssetId"] = "map";
@@ -270,10 +291,16 @@ TEST(flash_cue_queue_filters_types_and_uses_fallback_color) {
     CHECK(queue[0].color.r == 255 && queue[0].color.g == 255 && queue[0].color.b == 255);
     CHECK(queue[1].color.r == 16 && queue[1].color.g == 32 && queue[1].color.b == 48);
 
-    // 串行非叠加：一次 update 只消费队首，后一项仍从 0 开始。
+    // 串行非叠加：首帧只标记可见不出队；后续推进才消费队首，
+    // 后一项仍从 0 开始。
+    CHECK(!presentation::AdvanceFlashQueue(queue, 150));
+    CHECK(queue.size() == 2);
+    CHECK(queue[0].elapsed_ms > 0);
     CHECK(presentation::AdvanceFlashQueue(queue, 150));
     CHECK(queue.size() == 1);
     CHECK(queue[0].elapsed_ms == 0);
+    CHECK(!presentation::AdvanceFlashQueue(queue, 200));
+    CHECK(queue.size() == 1);
     CHECK(presentation::AdvanceFlashQueue(queue, 200));
     CHECK(queue.empty());
 }
@@ -290,6 +317,44 @@ TEST(flash_cue_nonpositive_duration_renders_one_frame) {
     CHECK(presentation::FlashCueAlpha(queue[0]) == 255);
     CHECK(presentation::AdvanceFlashQueue(queue, 16));
     CHECK(queue.empty());
+}
+
+TEST(flash_cue_positive_duration_survives_first_advance) {
+    presentation::FlashQueueState state;
+    presentation::ScreenEffectSpec flash;
+    flash.type = "flash";
+    flash.color = "#FFFFFF";
+    flash.duration_ms = 10;
+    std::vector<presentation::ScreenEffectSpec> effects;
+    effects.push_back(flash);
+    state.assemble(effects);
+
+    // update 早于 render：首帧推进后仍须留在队列里，且 alpha 可见。
+    CHECK(!state.advance(16));
+    CHECK(state.size() > 0);
+    CHECK(state.frontAlpha() > 0);
+
+    CHECK(state.advance(16));
+    CHECK(state.empty());
+}
+
+TEST(flash_cue_long_duration_first_frame_is_visible) {
+    presentation::FlashQueueState state;
+    presentation::ScreenEffectSpec flash;
+    flash.type = "flash";
+    flash.color = "#FFFFFF";
+    flash.duration_ms = 1000;
+    std::vector<presentation::ScreenEffectSpec> effects;
+    effects.push_back(flash);
+    state.assemble(effects);
+
+    // 1000ms 时 1ms 的整数 alpha 会取整为 0；首帧也必须可见。
+    CHECK(!state.advance(1));
+    CHECK(state.size() > 0);
+    CHECK(state.frontAlpha() > 0);
+
+    CHECK(!state.advance(1));
+    CHECK(state.size() > 0);
 }
 
 TEST(flash_alpha_drives_render_decision) {
@@ -451,6 +516,35 @@ TEST(restore_state_containers_clear_flash_map_and_timed) {
     CHECK(!presentation::DecideTimedAdvance(
                true, 500, elapsed, presentation::TimedAdvanceKind::NeedAdvance, false)
                .commit_advance);
+}
+
+TEST(timed_delay_diagnostic_throttles_per_node) {
+    presentation::TimedDelayDiagnosticState diag;
+    CHECK(!diag.logged());
+    CHECK(diag.shouldLog("S_TIMED"));
+    CHECK(diag.logged());
+    CHECK(diag.lastNodeId() == "S_TIMED");
+    CHECK(!diag.shouldLog("S_TIMED")); // 同节点不逐帧刷屏
+
+    CHECK(diag.shouldLog("S_TIMED2")); // 换节点自动重置
+    CHECK(diag.lastNodeId() == "S_TIMED2");
+    CHECK(!diag.shouldLog("S_TIMED2"));
+
+    diag.reset();
+    CHECK(!diag.logged());
+    CHECK(diag.lastNodeId().empty());
+    CHECK(diag.shouldLog("S_TIMED2"));
+}
+
+TEST(vnview_timed_invalid_delay_diagnostic_wiring) {
+    const std::string header = T4ReadSource("source/vnview.h");
+    const std::string source = T4ReadSource("source/vnview.cpp");
+    const std::string stage = T4ReadSource("source/presentation/stage.h");
+    CHECK(T4Contains(header,
+                     "presentation::TimedDelayDiagnosticState mTimedDelayDiag;"));
+    CHECK(T4Contains(source, "has invalid autoDelayMs, falling back to manual"));
+    CHECK(T4Contains(source, "mTimedDelayDiag.shouldLog("));
+    CHECK(T4Contains(stage, "bool timedAutoDelayInvalid() const"));
 }
 
 TEST(vnview_timed_and_map_fade_wiring) {

@@ -133,6 +133,7 @@ bool VnView::load(const Graph &graph) {
     mUnknownEffectTypesLogged.clear();
     mLastVisualNodeId.clear();
     mLastMapFallbackNodeId.clear();
+    mTimedDelayDiag.reset();
     mSystemActionMissingLogged = false;
     syncNodeVisuals(true);
     return ok;
@@ -208,6 +209,11 @@ void VnView::update(platform::InputMask down, float dt) {
         }
     } else if (mStage.kind() == StepResult::Kind::NeedAdvance) {
         const int timed_delay_ms = mStage.autoAdvanceDelayMs();
+        if (mStage.timedAutoDelayInvalid() &&
+            mTimedDelayDiag.shouldLog(mStage.nodeId())) {
+            printf("VNView: timed node %s has invalid autoDelayMs, falling back to manual\n",
+                   mStage.nodeId().c_str());
+        }
         if (confirm && !mTypewriter.completed()) {
             // 未全显：A 只全显当前页，不翻页，也不走跳过语义
             revealAllText();

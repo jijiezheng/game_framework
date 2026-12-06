@@ -123,6 +123,8 @@ private:
     std::set<std::string> mUnknownEffectTypesLogged;
     // 地图回退日志每节点只打一次；换节点 / 重载会话时清空
     std::string mLastMapFallbackNodeId;
+    // timed 非法 delay 日志每节点只打一次；换节点 / 重载会话自动重置
+    presentation::TimedDelayDiagnosticState mTimedDelayDiag;
 
     // 页内 revealed 换算成 Stage/VisiblePrefix 使用的全局 UTF-8 字符序号
     std::size_t revealedCharIndex() const;
