@@ -418,8 +418,8 @@ TEST(main_wires_dialogue_box_layout) {
     const std::string source = readSource("source/main.cpp");
     CHECK(contains(source, "#include \"presentation/dialogue_box.h\""));
     CHECK(contains(source, "BuildDialogueBoxLayout(pack.manifest.dialogue_box, 1280, 720)"));
-    // VnView 实参表末尾追加了 nameplate，这里只固定 dialogue_box 仍在 audio_ctx 之后。
-    CHECK(contains(source, "stopSeCallback, &audio_ctx, dialogue_box"));
+    // 实参表末尾必须是 dialogue_box, nameplate)，固定两者的顺序与末参位置。
+    CHECK(contains(source, "stopSeCallback, &audio_ctx, dialogue_box, nameplate)"));
 }
 
 TEST(vnview_legacy_layout_unchanged) {
@@ -503,11 +503,14 @@ TEST(main_wires_nameplate_layout) {
     const std::string source = readSource("source/main.cpp");
     CHECK(contains(source,
                    "BuildNameplateLayout(pack.manifest.dialogue_box.nameplate"));
-    // VnView view(...) 的实参表必须包含 nameplate，按配对 find 限定范围。
+    // VnView view(...) 的实参末尾必须是 dialogue_box, nameplate)，按配对 find 限定范围。
     const std::string::size_type call = source.find("VnView view(");
     CHECK(call != std::string::npos);
     const std::string::size_type close = source.find(");", call);
     CHECK(close != std::string::npos);
     const std::string args = source.substr(call, close - call);
-    CHECK(contains(args, "nameplate"));
+    const std::string tail = "stopSeCallback, &audio_ctx, dialogue_box, nameplate";
+    const std::string::size_type tail_pos = args.rfind(tail);
+    CHECK(tail_pos != std::string::npos);
+    CHECK(tail_pos + tail.size() == args.size());
 }
