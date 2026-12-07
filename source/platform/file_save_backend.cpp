@@ -36,7 +36,8 @@ Status ReadStore(const std::string &path, json &out) {
         }
     }, store_key.c_str());
     if (mirrored_size > 0) {
-        std::string raw(mirrored_size, '\0');
+        // 多留一个字节容纳 stringToUTF8 的终止符，解析前缩回逻辑长度
+        std::string raw(mirrored_size + 1, '\0');
         EM_ASM({
             try {
                 var stored = localStorage.getItem(UTF8ToString($0));
@@ -47,6 +48,7 @@ Status ReadStore(const std::string &path, json &out) {
                 /* localStorage 不可读时保留空缓冲，按解析失败处理 */
             }
         }, store_key.c_str(), &raw[0], mirrored_size + 1);
+        raw.resize(mirrored_size);
         const json mirrored = json::parse(raw, nullptr, false);
         if (mirrored.is_discarded() || !mirrored.is_object()) {
             return kStorageError;
@@ -130,13 +132,18 @@ Status FileSaveBackend::Save(const std::string &key, const std::string &data) {
     }
 #if defined(__EMSCRIPTEN__)
     // 同一份 JSON 镜像到 localStorage；JS 侧 try/catch 返回 1/0。
-    // 文件写入已成功，镜像失败有意忽略，不改变返回的 Status。
+    // 文件写入已成功，镜像失败仅清除旧镜像避免后续读到脏数据，不改变返回的 Status。
     const std::string store_key = platform::WebStoreKey(file_path_);
     EM_ASM_INT({
         try {
             localStorage.setItem(UTF8ToString($0), UTF8ToString($1, $2));
             return 1;
         } catch (e) {
+            try {
+                localStorage.removeItem(UTF8ToString($0));
+            } catch (ignored) {
+                /* 清除失败同样不影响已成功的文件写入状态 */
+            }
             return 0;
         }
     }, store_key.c_str(), raw.data(), static_cast<int>(raw.size()));
