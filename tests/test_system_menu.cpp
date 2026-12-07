@@ -28,6 +28,7 @@ TEST(system_menu_action_whitelist) {
     CHECK(IsMenuAction("menu:load"));
     CHECK(IsMenuAction("menu:auto"));
     CHECK(IsMenuAction("menu:settings"));
+    CHECK(IsMenuAction("menu:skip"));
 
     CHECK(!IsMenuAction(""));
     CHECK(!IsMenuAction("menu:quit"));
@@ -36,12 +37,12 @@ TEST(system_menu_action_whitelist) {
     CHECK(!IsMenuAction("MENU:SAVE"));
 }
 
-TEST(system_menu_default_items_four) {
+TEST(system_menu_default_items_five) {
     CHECK(DefaultMenuTitle() == "系统菜单");
 
     const std::vector<SystemMenuItem> items = DefaultMenuItems();
-    CHECK(items.size() == 4);
-    if (items.size() == 4) {
+    CHECK(items.size() == 5);
+    if (items.size() == 5) {
         CHECK(items[0].label == "存档");
         CHECK(items[0].action == "menu:save");
         CHECK(items[1].label == "读档");
@@ -50,6 +51,8 @@ TEST(system_menu_default_items_four) {
         CHECK(items[2].action == "menu:auto");
         CHECK(items[3].label == "设置");
         CHECK(items[3].action == "menu:settings");
+        CHECK(items[4].label == "极速");
+        CHECK(items[4].action == "menu:skip");
     }
 
     const MenuSettings settings;
@@ -72,7 +75,7 @@ TEST(system_menu_default_items_four) {
 
 TEST(system_menu_resolve_filters_unknown) {
     SystemMenuManifest absent;
-    CHECK(ResolveMenuItems(absent).size() == 4);
+    CHECK(ResolveMenuItems(absent).size() == 5);
 
     SystemMenuManifest manifest;
     manifest.present = true;
@@ -98,7 +101,34 @@ TEST(system_menu_resolve_filters_unknown) {
     SystemMenuManifest all_unknown;
     all_unknown.present = true;
     all_unknown.items.push_back(SystemMenuItem{"未知", "quit"});
-    CHECK(ResolveMenuItems(all_unknown).size() == 4);
+    CHECK(ResolveMenuItems(all_unknown).size() == 5);
+}
+
+TEST(system_menu_resolve_skip_custom_item_preserved) {
+    SystemMenuManifest manifest;
+    manifest.present = true;
+    manifest.items.push_back(SystemMenuItem{"极速2", "menu:skip"});
+    manifest.items.push_back(SystemMenuItem{"未知", "menu:quit"});
+
+    const std::vector<SystemMenuItem> items = ResolveMenuItems(manifest);
+    CHECK(items.size() == 1);
+    if (items.size() == 1) {
+        CHECK(items[0].label == "极速2");
+        CHECK(items[0].action == "menu:skip");
+    }
+}
+
+TEST(system_menu_resolve_skip_empty_label_fallback) {
+    SystemMenuManifest manifest;
+    manifest.present = true;
+    manifest.items.push_back(SystemMenuItem{"", "menu:skip"});
+
+    const std::vector<SystemMenuItem> items = ResolveMenuItems(manifest);
+    CHECK(items.size() == 1);
+    if (items.size() == 1) {
+        CHECK(items[0].label == "极速");
+        CHECK(items[0].action == "menu:skip");
+    }
 }
 
 TEST(system_menu_settings_action_clamps) {

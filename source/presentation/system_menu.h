@@ -1,7 +1,7 @@
 // system_menu.h —— 游戏内系统菜单的动作白名单与设置纯函数（header-only）
 //
 // 只依赖 manifest 契约与标准库；不依赖任何平台头（SDL / libnx / switch.h）。
-// 条目文案/顺序由 manifest 声明，未知动作由本层过滤；默认四项见 spec §3。
+// 条目文案/顺序由 manifest 声明，未知动作由本层过滤；默认五项见 spec §3。
 #pragma once
 #include <cstddef>
 #include <string>
@@ -48,7 +48,8 @@ struct SettingsMutation {
 // 精确匹配框架能力动作；未知动作由 ResolveMenuItems 静默过滤。
 inline bool IsMenuAction(const std::string &action) {
     return action == "menu:save" || action == "menu:load" ||
-           action == "menu:auto" || action == "menu:settings";
+           action == "menu:auto" || action == "menu:settings" ||
+           action == "menu:skip";
 }
 
 inline std::string DefaultMenuTitle() {
@@ -61,6 +62,7 @@ inline std::vector<SystemMenuItem> DefaultMenuItems() {
     items.push_back(SystemMenuItem{"读档", "menu:load"});
     items.push_back(SystemMenuItem{"自动推进", "menu:auto"});
     items.push_back(SystemMenuItem{"设置", "menu:settings"});
+    items.push_back(SystemMenuItem{"极速", "menu:skip"});
     return items;
 }
 
@@ -143,7 +145,7 @@ inline bool ParseSettingsAction(const std::string &action, std::string &field, i
 } // namespace detail
 
 // 按白名单过滤 manifest 条目，空 label 用该 action 的默认文案补齐，保持原有顺序。
-// manifest 未声明（present=false）或过滤后为空时回默认四项。
+// manifest 未声明（present=false）或过滤后为空时回默认五项。
 inline std::vector<SystemMenuItem> ResolveMenuItems(const SystemMenuManifest &manifest) {
     const std::vector<SystemMenuItem> defaults = DefaultMenuItems();
     if (!manifest.present) {
