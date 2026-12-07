@@ -639,3 +639,46 @@ TEST(main_handles_set_actions_and_preserves_save_load) {
     CHECK(contains(src, "slotFromAction(system_action, \"save:\")"));
     CHECK(contains(src, "slotFromAction(system_action, \"load:\")"));
 }
+
+TEST(vnview_menu_skip_branch_wires_fast_forward) {
+    // 极速必须在 Main 页 A 确认分支里完成：静默推进 → 落点全显 → 关菜单。
+    // clearPaceAndTimed 由 closeMenu 内部唯一调用，分支内不得重复清零。
+    const std::string body = memberBody(readSource("source/vnview.cpp"),
+        "void VnView::handleMenuInput(platform::InputMask");
+    CHECK(!body.empty());
+    const std::string::size_type skip = body.find("action == \"menu:skip\"");
+    CHECK(skip != std::string::npos);
+    const std::string::size_type settings =
+        body.find("enterPage(presentation::MenuPage::Settings)", skip);
+    CHECK(settings != std::string::npos);
+    if (skip == std::string::npos || settings == std::string::npos) {
+        return;
+    }
+    const std::string branch = body.substr(skip, settings - skip);
+    CHECK(contains(branch, "skipToChoice(64)"));
+    CHECK(contains(branch, "revealAll()"));
+    CHECK(contains(branch, "closeMenu()"));
+    CHECK(!contains(branch, "clearPaceAndTimed()"));
+    CHECK(!contains(branch, "mSystemAction("));
+}
+
+TEST(vnview_menu_skip_branch_precedes_settings_fallthrough) {
+    // 防御尾部 else 吞掉 menu:skip：极速分支必须在 Settings 分支之前独立存在。
+    const std::string body = memberBody(readSource("source/vnview.cpp"),
+        "void VnView::handleMenuInput(platform::InputMask");
+    CHECK(!body.empty());
+    CHECK(contains(body, "} else if (action == \"menu:skip\") {"));
+    const std::string::size_type skip = body.find("action == \"menu:skip\"");
+    const std::string::size_type settings =
+        body.find("enterPage(presentation::MenuPage::Settings)");
+    const std::string::size_type trailing_else = body.find("} else {", skip);
+    CHECK(skip != std::string::npos);
+    CHECK(settings != std::string::npos);
+    CHECK(trailing_else != std::string::npos);
+    if (skip == std::string::npos || settings == std::string::npos ||
+        trailing_else == std::string::npos) {
+        return;
+    }
+    CHECK(skip < trailing_else);
+    CHECK(trailing_else < settings);
+}

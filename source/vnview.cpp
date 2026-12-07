@@ -273,6 +273,11 @@ void VnView::handleMenuInput(platform::InputMask down) {
                                                 : presentation::MenuPage::Load);
             } else if (action == "menu:auto") {
                 stepSetting(3, 1);
+            } else if (action == "menu:skip") {
+                mStage.skipToChoice(64);
+                mTypewriter.revealAll();
+                // closeMenu 内部已清零节奏与 timed，勿重复调用。
+                closeMenu();
             } else {
                 enterPage(presentation::MenuPage::Settings);
             }
