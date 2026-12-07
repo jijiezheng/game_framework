@@ -280,7 +280,7 @@ void *WebBackend::loadFont(const std::string &path, int pt_size) {
         return cached->second;
     }
 
-    TTF_Font *font = TTF_OpenFont(WebVirtualPath(path).c_str(), pt_size);
+    TTF_Font *font = TTF_OpenFont(platform::WebVirtualPath(path).c_str(), pt_size);
     if (font == nullptr) {
         log((std::string("FONT_LOAD_FAIL ") + path).c_str());
         return nullptr;
@@ -295,7 +295,7 @@ platform::AudioSink *WebBackend::audio() {
 }
 
 bool WebBackend::readFile(const std::string &path, std::string &out) {
-    std::ifstream stream(WebVirtualPath(path).c_str(), std::ios::binary);
+    std::ifstream stream(platform::WebVirtualPath(path).c_str(), std::ios::binary);
     if (!stream) {
         return false;
     }
@@ -319,7 +319,7 @@ void WebBackend::log(const char *message) {
         return;
     }
     // 虚拟 FS 日志：每次追加并立即 flush，init 前后与失败路径都能落盘。
-    std::FILE *file = std::fopen(WebVirtualPath(logPath()).c_str(), "a");
+    std::FILE *file = std::fopen(platform::WebVirtualPath(logPath()).c_str(), "a");
     if (file != nullptr) {
         std::fprintf(file, "%s\n", message);
         std::fflush(file);
