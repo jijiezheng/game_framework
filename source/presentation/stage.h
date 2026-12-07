@@ -194,6 +194,9 @@ public:
             mTimedRestoreSuppressed = false;
             mContent = parseContent(mStep.content_raw);
             accumulateSnapshot(mContent);
+            // 行级 CG 不在核心快照中：纯视觉重放 line-0 声明，与手动进入节点的
+            // applyLineEvents(0, true) 的 CG 副作用一致；该辅助不触发任何音频回调。
+            replayPersistentLineVisualsBefore(0);
             // 换掉跨过节点的 cue，并静默标记落点 cue：后续 reveal / advanceTime
             // 不补播任何极速期间跳过的音效（A1 全静默）。
             mCues.configure(collectCuesForLine(), mPlay, mPlayContext);

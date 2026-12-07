@@ -937,7 +937,8 @@ TEST(stage_skip_to_choice_is_silent) {
         "\"seList\":[{\"assetId\":\"se_A\","
         "\"trigger\":{\"mode\":\"immediate\"}}]},"
         "\"dialogue\":{\"text\":\"a\"}}",
-        "{\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_B\"},"
+        "{\"scene\":{\"stopSeOnEnter\":true},"
+        "\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_B\"},"
         "\"voice\":{\"assetId\":\"voice_B\"},"
         "\"seList\":[{\"assetId\":\"se_B\","
         "\"trigger\":{\"mode\":\"immediate\"}}]},"
@@ -995,9 +996,13 @@ TEST(stage_skip_to_choice_landing_matches_manual_advance) {
     const std::vector<std::string> contents = {
         "{\"scene\":{\"background\":{\"assetId\":\"bg_A\"}},"
         "\"dialogue\":{\"text\":\"first line\\nsecond line\"}}",
-        "{\"dialogue\":{\"text\":\"middle\"}}",
+        "{\"dialogue\":{\"text\":\"middle\","
+        "\"lineEvents\":[{\"line\":0,"
+        "\"scene\":{\"cg\":{\"assetId\":\"cg_middle\"}}}]}}",
         "{\"scene\":{\"background\":{\"assetId\":\"bg_C\"}},"
-        "\"dialogue\":{\"text\":\"landing\"}}"
+        "\"dialogue\":{\"text\":\"landing\","
+        "\"lineEvents\":[{\"line\":0,"
+        "\"scene\":{\"cg\":{\"assetId\":\"cg_landing\"}}}]}}"
     };
     Graph skip_graph = MakeChoiceChain(contents);
     Graph manual_graph = MakeChoiceChain(contents);
@@ -1022,6 +1027,9 @@ TEST(stage_skip_to_choice_landing_matches_manual_advance) {
     CHECK(skipped.presentation().background_asset_id ==
           manual.presentation().background_asset_id);
     CHECK(skipped.presentation().node_id == manual.presentation().node_id);
+    // 行级 CG 不走核心快照：静默路径必须重放落点（含之前节点）的 line-0 CG
+    CHECK(skipped.presentation().cg_asset_id ==
+          manual.presentation().cg_asset_id);
 }
 
 TEST(stage_skip_to_choice_keeps_core_error) {
