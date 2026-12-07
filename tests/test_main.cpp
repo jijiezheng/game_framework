@@ -49,6 +49,8 @@
 #include "test_web_path.cpp"
 // Web 存档 localStorage 镜像的源码形状契约单测同样并入本翻译单元
 #include "test_web_save_contract.cpp"
+// WebBackend 平台中立头的源码形状契约单测同样并入本翻译单元
+#include "test_web_backend_contract.cpp"
 // 系统菜单纯函数单测同样并入本翻译单元，不新增 CMake 测试源文件
 #include "test_system_menu.cpp"
 // VnView 平台无关注入契约的单测同样并入本翻译单元
