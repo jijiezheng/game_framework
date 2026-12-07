@@ -208,7 +208,13 @@ async function run() {
     if (await noFontStart.isVisible().catch(() => false)) {
       await noFontStart.click({ timeout: 10000 });
     }
-    await sleep(FRAME_MS);
+    // WASM init can take longer than FRAME_MS; wait for the diagnostics text
+    // instead of sampling once at a fixed delay.
+    await noFontPage.waitForFunction(
+      () => /NO_FONT|FATAL/.test(document.querySelector('#diagnostics').value),
+      null,
+      { timeout: 15000 },
+    );
     const noFontText = await noFontPage.locator('#diagnostics').inputValue();
     assert.match(noFontText, /NO_FONT|FATAL/, 'step 8: missing-font diagnostics not visible');
     const noFontCanvas = await canvasSnapshot(noFontPage);

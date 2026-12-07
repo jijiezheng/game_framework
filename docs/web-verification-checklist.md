@@ -32,8 +32,9 @@ cd web && npm install && npm run smoke
 ## 1. 外壳契约
 
 - `web_shell.html` 通过 `build_web.sh` 的 `--shell-file web_shell.html` 生成 `web/index.html`；模板中 `{{{ SCRIPT }}}` 是 emcc 文档规定的替换点。脚本产物仍为 `index.js/.wasm/.data`，脚本再复制为 `game.js/.wasm/.data` 供 `check_web_build.sh` 检查。
-- 1280×720 canvas，CSS 等比缩放居中（letterbox，不拉伸）。
+- 1280×720 canvas，按视口减去底部工具区后的剩余空间等比缩放居中（letterbox，不拉伸）。`#viewport` 独占剩余高度，`#tools` 在文档流内位于画布下方，**不再以 fixed 覆盖画面底部**。
 - DOM 仅承载：canvas、`#progress`、`#start` 启动遮罩、`#diagnostics` 诊断区、触屏虚拟按键。**对白、标题、菜单、选项文字全部由 SDL 画在 canvas 内**，DOM 里查不到。
+- 工具区开关：`#tools-toggle` 控制 `#tools-body` 显隐；桌面端（fine pointer）默认收起、触屏端（coarse pointer）默认展开，切换后画布自动重新布局。
 - 启动：main.cpp 的 `while (backend.running())` 由 Emscripten 运行时自动调用，并用 Asyncify + `emscripten_sleep(1)` 让出事件循环；外壳**不调用 `emscripten_set_main_loop`、`callMain` 或 `noInitialRun`**。点击 `#start` 只创建/恢复一个页面级 `AudioContext`（SDL_mixer 已由 `WebBackend::init` 打开）、隐藏进度条与遮罩、置 `window.__WEB_SHELL_READY__ = true`；在此之前键盘/触屏输入被丢弃。
 - 输入路由（唯一路径）：window `keydown` 与触屏按钮都调用 `Module.ccall('web_push_key', null, ['string'], [event.code])`；码值逐字对齐 `source/platform/web_input_map.h`（`Enter` / `Space` / `KeyZ` / `Escape` / `Backspace` / `KeyB` / `ArrowUp` / `KeyW` / `ArrowDown` / `KeyS` / `ArrowLeft` / `KeyA` / `ArrowRight` / `KeyD` / `KeyX` / `Tab`）。main.cpp 不调用 `SDL_PollEvent`，因此不会双投；所有键都不 `preventDefault`（含 `Tab`）。触屏按钮点击处理后立即 `button.blur()`，避免按钮保留焦点时后续 Enter/Space 同时触发默认激活和 window `keydown`（选择 blur 而非在 keydown 中特判 `activeElement`，保持真实键盘路径单一）；虚拟按钮 `tabindex=-1`，不参与 Tab 焦点序列。
 - 诊断：`Module.print` / `Module.printErr`、`console.log` / `console.error`、`window.onerror` / `onunhandledrejection`、`Module.onAbort` 都写入 `#diagnostics`。`WebBackend::log()` 经 `EM_ASM` 走 `console.log`，所以 `NO_FONT` / `FATAL` / `G6 SAVE ok` 等日志可见。

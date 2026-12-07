@@ -20,11 +20,24 @@
       color: #e8e8f0;
       font-family: system-ui, sans-serif;
     }
+    body {
+      display: flex;
+      flex-direction: column;
+    }
+    /* 画布区域独占工具区之外的剩余高度，不再被底部工具条覆盖。 */
+    #viewport {
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    /* 实际显示尺寸由 layoutStage() 按 16:9 计算后内联设置。 */
     #stage {
       position: relative;
-      width: min(100vw, calc(100vh * 16 / 9));
-      height: min(100vh, calc(100vw * 9 / 16));
-      margin: 0 auto;
+      flex: 0 0 auto;
     }
     #canvas {
       display: block;
@@ -54,24 +67,45 @@
       font-size: clamp(18px, 3vw, 40px);
       letter-spacing: 0.08em;
     }
+    /* 工具区在文档流内、画布下方：不再以 fixed 覆盖游戏画面底部。 */
     #tools {
-      position: fixed;
-      left: 0;
-      right: 0;
-      bottom: 0;
+      flex: 0 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 4px 8px 6px;
+      background: rgba(8, 8, 14, 0.94);
+      border-top: 1px solid #2a2e40;
+    }
+    #tools-bar {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #tools-toggle {
+      min-height: 26px;
+      padding: 2px 12px;
+      background: #20243a;
+      color: #e8e8f0;
+      border: 1px solid #4a5070;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    #tools-body {
       display: flex;
       gap: 8px;
       align-items: flex-end;
       justify-content: center;
       flex-wrap: wrap;
-      padding: 6px 8px;
-      background: rgba(8, 8, 14, 0.88);
     }
     #diagnostics {
       flex: 1 1 320px;
       max-width: 640px;
-      min-height: 4.5em;
-      resize: none;
+      min-height: 2.6em;
+      height: 2.6em;
+      resize: vertical;
       background: #08080e;
       color: #b8c2d8;
       border: 1px solid #34384a;
@@ -96,24 +130,31 @@
   </style>
 </head>
 <body>
-  <div id="stage">
-    <canvas id="canvas" width="1280" height="720" tabindex="-1"></canvas>
-    <progress id="progress" max="100" value="0"></progress>
-    <div id="start" role="button" tabindex="-1">点击开始</div>
+  <div id="viewport">
+    <div id="stage">
+      <canvas id="canvas" width="1280" height="720" tabindex="-1"></canvas>
+      <progress id="progress" max="100" value="0"></progress>
+      <div id="start" role="button" tabindex="-1">点击开始</div>
+    </div>
   </div>
 
   <div id="tools">
-    <textarea id="diagnostics" rows="4" readonly></textarea>
-    <div id="touchpad" aria-label="touch controls">
-      <button type="button" data-code="ArrowUp" tabindex="-1">▲</button>
-      <button type="button" data-code="Enter" tabindex="-1">A</button>
-      <button type="button" data-code="ArrowDown" tabindex="-1">▼</button>
-      <button type="button" data-code="ArrowLeft" tabindex="-1">◀</button>
-      <button type="button" data-code="ArrowRight" tabindex="-1">▶</button>
-      <button type="button" data-code="Escape" tabindex="-1">B</button>
-      <button type="button" data-code="KeyX" tabindex="-1">X</button>
-      <button type="button" data-code="Tab" tabindex="-1">+</button>
-      <button type="button" data-code="KeyZ" tabindex="-1">Z</button>
+    <div id="tools-bar">
+      <button type="button" id="tools-toggle" aria-expanded="true" tabindex="-1">隐藏日志与按键</button>
+    </div>
+    <div id="tools-body">
+      <textarea id="diagnostics" rows="3" readonly></textarea>
+      <div id="touchpad" aria-label="touch controls">
+        <button type="button" data-code="ArrowUp" tabindex="-1">▲</button>
+        <button type="button" data-code="Enter" tabindex="-1">A</button>
+        <button type="button" data-code="ArrowDown" tabindex="-1">▼</button>
+        <button type="button" data-code="ArrowLeft" tabindex="-1">◀</button>
+        <button type="button" data-code="ArrowRight" tabindex="-1">▶</button>
+        <button type="button" data-code="Escape" tabindex="-1">B</button>
+        <button type="button" data-code="KeyX" tabindex="-1">X</button>
+        <button type="button" data-code="Tab" tabindex="-1">+</button>
+        <button type="button" data-code="KeyZ" tabindex="-1">Z</button>
+      </div>
     </div>
   </div>
 
@@ -143,8 +184,39 @@
     var canvasElement = document.getElementById('canvas');
     var progressElement = document.getElementById('progress');
     var startElement = document.getElementById('start');
+    var viewportElement = document.getElementById('viewport');
+    var stageElement = document.getElementById('stage');
+    var toolsToggle = document.getElementById('tools-toggle');
+    var toolsBody = document.getElementById('tools-body');
     var started = false;
     var unlockContext = null;
+
+    // 画布按 viewport 的剩余空间等比缩放；工具区在文档流下方，不再遮挡画面。
+    function layoutStage() {
+      var availWidth = viewportElement.clientWidth;
+      var availHeight = viewportElement.clientHeight;
+      if (availWidth <= 0 || availHeight <= 0) return;
+      var scale = Math.min(availWidth / 1280, availHeight / 720);
+      stageElement.style.width = Math.floor(1280 * scale) + 'px';
+      stageElement.style.height = Math.floor(720 * scale) + 'px';
+    }
+
+    function setToolsExpanded(expanded) {
+      toolsBody.hidden = !expanded;
+      toolsToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      toolsToggle.textContent = expanded ? '隐藏日志与按键' : '显示日志与按键';
+      layoutStage();
+    }
+
+    // 桌面端默认收起（键盘足够）；触屏端默认展开以保留虚拟按键。
+    var coarsePointer = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    setToolsExpanded(!!coarsePointer);
+    window.addEventListener('resize', layoutStage);
+    toolsToggle.addEventListener('click', function () {
+      setToolsExpanded(toolsBody.hidden);
+      toolsToggle.blur();
+    });
+    layoutStage();
 
     function setStatus(text) {
       if (!text) {
