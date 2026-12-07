@@ -24,3 +24,10 @@ TEST(web_backend_header_declares_all_backend_methods) {
     CHECK(h.find("virtual platform::AudioSink *audio()") != std::string::npos);
     CHECK(h.find("virtual bool readFile(") != std::string::npos);
 }
+TEST(web_audio_is_shared_with_switch) {
+    std::ifstream in("source/platform/switch_backend.cpp", std::ios::binary);
+    const std::string src((std::istreambuf_iterator<char>(in)),
+                          std::istreambuf_iterator<char>());
+    CHECK(src.find("SdlAudioSink") != std::string::npos);
+    CHECK(src.find("class SwitchBackend::SwitchAudioSink") == std::string::npos);
+}
