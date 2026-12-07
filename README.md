@@ -86,7 +86,7 @@ python -m http.server 8000 --directory web
 # 浏览器打开 http://127.0.0.1:8000/index.html，点击“点击开始”后再输入
 ```
 
-首屏由 `web_shell.html` 提供：1280×720 等比缩放画布、加载进度条、启动遮罩、诊断区与触屏虚拟按键；对白 / 标题 / 菜单文字仍由 SDL 画在 canvas 内。键盘与触屏统一走 `Module._web_push_key(code)`（DOM `KeyboardEvent.code`，与 `source/platform/web_input_map.h` 一致），存档镜像到 `localStorage['vn_framework_store:sdmc:/game_dev_save.json']`。
+首屏由 `web_shell.html` 提供：1280×720 等比缩放画布、加载进度条、启动遮罩、诊断区与触屏虚拟按键；对白 / 标题 / 菜单文字仍由 SDL 画在 canvas 内。键盘与触屏统一走 `Module.ccall('web_push_key', null, ['string'], [code])`（DOM `KeyboardEvent.code`，与 `source/platform/web_input_map.h` 一致），存档镜像到 `localStorage['vn_framework_store:sdmc:/game_dev_save.json']`。
 
 浏览器烟测：
 

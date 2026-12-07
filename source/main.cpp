@@ -85,9 +85,8 @@ std::string resolvePackResourcePath(const std::string &root,
 // 其 packs/index.json 存在即用；否则回退 RomFS（内置样例包 / 默认构建）。
 std::string chooseContainerRoot(platform::PlatformBackend &backend) {
     const std::string sd_index = JoinPath(kSdContainerRoot, kPackIndexRel);
-    FILE *probe = std::fopen(sd_index.c_str(), "rb");
-    if (probe != nullptr) {
-        std::fclose(probe);
+    std::string probe_content;
+    if (backend.readFile(sd_index, probe_content)) {
         backend.log("G4 PACK_ROOT sdmc:/game_dev/");
         return kSdContainerRoot;
     }
@@ -671,14 +670,11 @@ int main(int argc, char **argv) {
     shell::PackIndex index;
     const std::string index_path = JoinPath(container_root, kPackIndexRel);
     bool index_present = false;
-    FILE *index_probe = std::fopen(index_path.c_str(), "rb");
-    if (index_probe != nullptr) {
-        std::fclose(index_probe);
+    std::string raw;
+    if (backend.readFile(index_path, raw)) {
         index_present = true;
-        std::string raw;
         std::string index_error;
-        if (!backend.readFile(index_path, raw) ||
-            !shell::LoadPackIndex(raw, index, index_error)) {
+        if (!shell::LoadPackIndex(raw, index, index_error)) {
             startup_failed = true;
             fatal_message = index_error.empty() ? "包索引读取失败" : index_error;
         }

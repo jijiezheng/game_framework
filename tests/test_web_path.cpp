@@ -4,11 +4,11 @@
 
 TEST(web_virtual_path_maps_sdmc) {
     CHECK(platform::WebVirtualPath("sdmc:/game_dev/packs/index.json") ==
-          "/sdmc:/game_dev/packs/index.json");
+          "/sdmc/game_dev/packs/index.json");
 }
 TEST(web_virtual_path_maps_romfs) {
     CHECK(platform::WebVirtualPath("romfs:/packs/index.json") ==
-          "/romfs:/packs/index.json");
+          "/romfs/packs/index.json");
 }
 TEST(web_virtual_path_keeps_absolute_and_relative) {
     CHECK(platform::WebVirtualPath("/already/absolute") == "/already/absolute");

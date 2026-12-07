@@ -5,9 +5,24 @@
 
 #include <cstdio>
 
+#if defined(__EMSCRIPTEN__)
+#include "platform/web_path.h"
+#endif
+
+namespace {
+// Web 虚拟 FS 不使用 Switch 的冒号目录；其余平台原样使用框架路径。
+std::string NativePath(const std::string &path) {
+#if defined(__EMSCRIPTEN__)
+    return platform::WebVirtualPath(path);
+#else
+    return path;
+#endif
+}
+} // namespace
+
 bool FilesystemResourceProvider::read(const std::string &path, std::string &out) const {
     out.clear();
-    FILE *file = std::fopen(path.c_str(), "rb");
+    FILE *file = std::fopen(NativePath(path).c_str(), "rb");
     if (file == nullptr) {
         return false;
     }
@@ -27,7 +42,7 @@ bool FilesystemResourceProvider::read(const std::string &path, std::string &out)
 }
 
 bool FilesystemResourceProvider::exists(const std::string &path) const {
-    FILE *file = std::fopen(path.c_str(), "rb");
+    FILE *file = std::fopen(NativePath(path).c_str(), "rb");
     if (file == nullptr) {
         return false;
     }

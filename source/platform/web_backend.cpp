@@ -55,7 +55,7 @@ void AudioLog(const char *message, void *context) {
 } // namespace
 
 // Task 7 的 HTML 外壳可直接调用：
-//   Module._web_push_key("Enter")  —— 投递一个 DOM KeyboardEvent.code
+//   Module.ccall('web_push_key', null, ['string'], ["Enter"]) —— 投递 DOM code
 //   Module._web_request_quit()     —— 请求停止主循环（不关闭标签页）
 extern "C" {
 

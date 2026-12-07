@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   Emscripten custom shell for build_web.sh (`--shell-file web_shell.html`).
-  {{{ SCRIPT }}} is the token emcc replaces with the generated index.js loader.
+  The emcc script token at the end is replaced with the generated index.js loader.
   This file owns only the canvas, loading progress, start overlay, diagnostics
   area and touch buttons. All dialogue/title/menu text is drawn by SDL into the canvas.
 -->
@@ -160,7 +160,7 @@
       progressElement.title = text;
     }
 
-    // Official emcc shell pattern: declare Module before {{{ SCRIPT }}}.
+    // Official emcc shell pattern: declare Module before the generated script tag.
     // No emscripten_set_main_loop / callMain here: main.cpp's
     // `while (backend.running())` + Asyncify emscripten_sleep(1) is already
     // started by the runtime. The overlay only gates input and audio unlock.
@@ -173,11 +173,14 @@
         setStatus(left ? 'Preparing... (' + (this.totalDependencies - left) + '/' + this.totalDependencies + ')' : '');
       },
       totalDependencies: 0,
-      preRun: function () {
-        // Defensive: create the sdmc:/romfs: parents when --preload-file did not.
-        try { FS.mkdir('/sdmc:'); } catch (e) { /* already present */ }
-        try { FS.mkdir('/romfs:'); } catch (e) { /* already present */ }
-      },
+      preRun: [function () {
+        // Defensive: create the /sdmc and /romfs parents when preload did not.
+        try { FS.mkdir('/sdmc'); } catch (e) { /* already present */ }
+        try { FS.mkdir('/romfs'); } catch (e) { /* already present */ }
+        // 兼容 C++ 侧沿用的 Switch 冒号路径（SDL_image / Mix / fopen）。
+        try { FS.symlink('/sdmc', '/sdmc:'); } catch (e) { /* already present */ }
+        try { FS.symlink('/romfs', '/romfs:'); } catch (e) { /* already present */ }
+      }],
       onAbort: function (reason) {
         appendDiagnostic('FATAL ' + (reason || 'abort'));
       }
@@ -201,11 +204,12 @@
 
     function pushKey(code) {
       if (!WEB_KEYS[code]) return;
-      if (typeof Module._web_push_key !== 'function') {
+      if (typeof Module.ccall !== 'function') {
         appendDiagnostic('INPUT_BRIDGE_MISSING ' + code);
         return;
       }
-      Module._web_push_key(code);
+      // web_push_key 接收 const char*；ccall 负责把 JS 字符串编码并传入指针。
+      Module.ccall('web_push_key', null, ['string'], [code]);
     }
 
     window.addEventListener('keydown', function (event) {

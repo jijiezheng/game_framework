@@ -1,19 +1,19 @@
 # Web / Emscripten 构建与浏览器烟测清单
 
-> 状态：**清单与脚本已落地，实际构建 / 浏览器烟测未执行**（本机无 emcc/emsdk、无 playwright）。
-> 本文件固化 `tests/web_smoke.mjs` 的 8 步断言、默认资源包、诊断入口和已知限制。宿主回归基线为 **542/542，0 失败**。
+> 状态：**Web 构建与浏览器烟测已执行并通过**。2026-12-07 实测：emcc 7.0.1 / Chrome + Playwright；`build_web.sh`、`check_web_build.sh`、`tests/web_smoke.mjs` 8/8 PASS。宿主回归基线为 **542/542，0 失败**。
+> 本文件固化 `tests/web_smoke.mjs` 的 8 步断言、默认资源包、诊断入口和已知限制。
 
 ---
 
-## 0. 前置条件（当前均不满足）
+## 0. 前置条件（已满足）
 
 | 条件 | 当前状态 |
 | --- | --- |
-| `emcc` / emsdk | 未安装；`build_web.sh` 未运行 |
-| `web/index.html`、`web/game.js`、`web/game.wasm`、`web/game.data` | 不存在；`bash tools/check_web_build.sh` 预期 RED（首个 `test -f` 即退出 1） |
-| `playwright` | 未安装；`node tests/web_smoke.mjs` 在 import 阶段 `ERR_MODULE_NOT_FOUND` 即失败 |
-| Chrome | `C:/Program Files/Google/Chrome/Application/chrome.exe` 存在 |
-| HTTP 服务 | 未启动（不要在没有产物时启动并期待通过） |
+| `emcc` / emsdk | emsdk 7.0.1（`scoop install emscripten` + `emsdk install/activate latest`）已安装并激活 |
+| `web/index.html`、`web/game.js`、`web/game.wasm`、`web/game.data` | 已生成；`bash tools/check_web_build.sh` EXIT=0 |
+| `playwright` | 已在 `web/` 安装；`node tests/web_smoke.mjs` 8/8 PASS |
+| Chrome | `C:/Program Files/Google/Chrome/Application/chrome.exe` 可用 |
+| HTTP 服务 | 本机 `127.0.0.1:8000` 提供 `web/` 目录 |
 
 工具齐备后：
 
@@ -35,9 +35,9 @@ cd web && npm install && npm run smoke
 - 1280×720 canvas，CSS 等比缩放居中（letterbox，不拉伸）。
 - DOM 仅承载：canvas、`#progress`、`#start` 启动遮罩、`#diagnostics` 诊断区、触屏虚拟按键。**对白、标题、菜单、选项文字全部由 SDL 画在 canvas 内**，DOM 里查不到。
 - 启动：main.cpp 的 `while (backend.running())` 由 Emscripten 运行时自动调用，并用 Asyncify + `emscripten_sleep(1)` 让出事件循环；外壳**不调用 `emscripten_set_main_loop`、`callMain` 或 `noInitialRun`**。点击 `#start` 只创建/恢复一个页面级 `AudioContext`（SDL_mixer 已由 `WebBackend::init` 打开）、隐藏进度条与遮罩、置 `window.__WEB_SHELL_READY__ = true`；在此之前键盘/触屏输入被丢弃。
-- 输入路由（唯一路径）：window `keydown` 与触屏按钮都调用 `Module._web_push_key(event.code)`；码值逐字对齐 `source/platform/web_input_map.h`（`Enter` / `Space` / `KeyZ` / `Escape` / `Backspace` / `KeyB` / `ArrowUp` / `KeyW` / `ArrowDown` / `KeyS` / `ArrowLeft` / `KeyA` / `ArrowRight` / `KeyD` / `KeyX` / `Tab`）。main.cpp 不调用 `SDL_PollEvent`，因此不会双投；所有键都不 `preventDefault`（含 `Tab`）。触屏按钮点击处理后立即 `button.blur()`，避免按钮保留焦点时后续 Enter/Space 同时触发默认激活和 window `keydown`（选择 blur 而非在 keydown 中特判 `activeElement`，保持真实键盘路径单一）；虚拟按钮 `tabindex=-1`，不参与 Tab 焦点序列。
+- 输入路由（唯一路径）：window `keydown` 与触屏按钮都调用 `Module.ccall('web_push_key', null, ['string'], [event.code])`；码值逐字对齐 `source/platform/web_input_map.h`（`Enter` / `Space` / `KeyZ` / `Escape` / `Backspace` / `KeyB` / `ArrowUp` / `KeyW` / `ArrowDown` / `KeyS` / `ArrowLeft` / `KeyA` / `ArrowRight` / `KeyD` / `KeyX` / `Tab`）。main.cpp 不调用 `SDL_PollEvent`，因此不会双投；所有键都不 `preventDefault`（含 `Tab`）。触屏按钮点击处理后立即 `button.blur()`，避免按钮保留焦点时后续 Enter/Space 同时触发默认激活和 window `keydown`（选择 blur 而非在 keydown 中特判 `activeElement`，保持真实键盘路径单一）；虚拟按钮 `tabindex=-1`，不参与 Tab 焦点序列。
 - 诊断：`Module.print` / `Module.printErr`、`console.log` / `console.error`、`window.onerror` / `onunhandledrejection`、`Module.onAbort` 都写入 `#diagnostics`。`WebBackend::log()` 经 `EM_ASM` 走 `console.log`，所以 `NO_FONT` / `FATAL` / `G6 SAVE ok` 等日志可见。
-- 虚拟 FS：`Module.preRun` 用 `FS.mkdir('/sdmc:')` / `FS.mkdir('/romfs:')`（已存在则忽略）兜底创建目录；正常路径由 `--preload-file "$PACK_ROOT@/sdmc:/game_dev"` 提供。
+- 虚拟 FS：`Module.preRun` 用 `FS.mkdir('/sdmc')` / `FS.mkdir('/romfs')`（已存在则忽略）兜底创建目录，并建立 `/sdmc:` → `/sdmc`、`/romfs:` → `/romfs` 符号链接，兼容 C++ 侧沿用的 Switch 冒号路径（SDL_image / Mix / fopen）。正常路径由 `--preload-file "$PACK_ROOT@/sdmc/game_dev"` 提供。emcc 7.x 会把目标中的 `:` 改写成 `;`，因此虚拟目录不带冒号；`WebVirtualPath` 负责前缀映射。
 - 存档：`localStorage['vn_framework_store:sdmc:/game_dev_save.json']` 为唯一浏览器镜像键。
 
 ---
@@ -80,6 +80,6 @@ cd web && npm install && npm run smoke
 ## 5. 已知限制
 
 - 首版**不支持鼠标直接点选项**；选项只能由方向键 + 确认键（或对应触屏按键）操作，因为 `VnView::renderChoices()` 的布局代码受冻结测试保护。
-- Web 构建、WASM 产物与浏览器烟测**从未实际执行**；`tools/check_web_build.sh` 与 `tests/web_smoke.mjs` 目前都处于预期 RED 状态，不能当作已通过证据。
-- Emscripten 端 SDL 软件/硬件 renderer、`--preload-file` 的 `/sdmc:` 冒号路径、Asyncify + `-fno-exceptions -fno-rtti` 组合仍需 emcc 实测；若冒号路径失败，按 `Module.preRun` 的 `FS.mkdir` 兜底继续排查。
+- Web 构建、WASM 产物与浏览器烟测已在 emcc 7.0.1 / Chrome 上实际执行并通过；`tools/check_web_build.sh` EXIT=0，`tests/web_smoke.mjs` 8/8 PASS。
+- Emscripten 端 SDL renderer、Asyncify + `-fno-exceptions -fno-rtti` 组合已通过烟测验证；`--preload-file` 的冒号目标已在 emcc 7.x 上证实会被改写，故改用 `/sdmc/game_dev`。
 - `localStorage` 镜像以键为粒度整份覆盖；不同源 / 隐私模式下的持久化行为由浏览器决定。

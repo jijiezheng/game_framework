@@ -6,6 +6,17 @@ tests/build/
 *.elf
 *.nacp
 *.obj
+web/index.html
+web/index.js
+web/index.wasm
+web/index.data
+web/game.js
+web/game.wasm
+web/game.data
+web/no-font/
+web/node_modules/
+web_build.log
+web_build_nofont.log
 
 # 运行时交付物：从外部素材重建，非框架源码（见 docs/switch-verification-checklist.md 附 B）
 gamepack_sd/
