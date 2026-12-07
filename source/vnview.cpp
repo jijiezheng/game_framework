@@ -255,23 +255,15 @@ void VnView::handleMenuInput(platform::InputMask down) {
     if (up != down_key) {
         const int delta = up ? -1 : 1;
         if (mMenuPage == presentation::MenuPage::Settings) {
-            int next = static_cast<int>(mMenuSettingsCursor) + delta;
-            if (next < 0) next = 0;
-            else if (next > 3) next = 3;
-            mMenuSettingsCursor = static_cast<std::size_t>(next);
+            mMenuSettingsCursor =
+                presentation::WrapMenuCursor(mMenuSettingsCursor, delta, 4);
         } else {
             std::size_t count = 3; // Save / Load 固定三槽
             if (mMenuPage == presentation::MenuPage::Main) {
                 count = mMenuItems.size();
             }
-            // 光标夹在 [0, count-1]，到边界就停住，不环绕。
-            if (count == 0) {
-                mMenuCursor = 0;
-            } else if (delta < 0) {
-                if (mMenuCursor > 0) --mMenuCursor;
-            } else if (mMenuCursor + 1 < count) {
-                ++mMenuCursor;
-            }
+            // 首项向上回末项、末项向下回首项（含设置页四项），各页一致。
+            mMenuCursor = presentation::WrapMenuCursor(mMenuCursor, delta, count);
         }
         return;
     }

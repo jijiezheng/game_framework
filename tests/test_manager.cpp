@@ -413,6 +413,45 @@ TEST(manager_slot_save_roundtrip) {
     CHECK(result.ending_id == "end_demo");
 }
 
+// 保存时间元数据：core 只透传字符串，加载仍按旧契约忽略未知字段
+TEST(manager_slot_save_timestamp_roundtrip) {
+    Graph graph;
+    CHECK(LoadGraph(kRewindScript, graph) == Status::Ok);
+
+    DiagnosticBus bus;
+    DiagCollector collector;
+    CHECK(bus.Subscribe(CollectDiag, &collector) == Status::Ok);
+
+    Session session;
+    InitSession(session, graph, bus);
+    StepUntilSuspendOrEnd(session);
+
+    MemorySaveBackend backend;
+    const std::string stamp("2026-12-08 00:13");
+    CHECK(CommitSlotSave(backend, 0, session, stamp) == Status::Ok);
+
+    std::string out_stamp;
+    CHECK(SlotSaveTimestamp(backend, 0, out_stamp) == Status::Ok);
+    CHECK(out_stamp == stamp);
+
+    // 旧存档（无时间参数）仍可写入与加载，时间串为空
+    CHECK(CommitSlotSave(backend, 1, session) == Status::Ok);
+    CHECK(SlotSaveTimestamp(backend, 1, out_stamp) == Status::Ok);
+    CHECK(out_stamp.empty());
+    Session loaded;
+    InitSession(loaded, graph, bus);
+    CHECK(LoadSlotSave(backend, 1, loaded) == Status::Ok);
+    CHECK(SameState(session.state, loaded.state));
+
+    // 空槽与损坏存档的错误路径
+    CHECK(SlotSaveTimestamp(backend, 2, out_stamp) == Status::NodeNotFound);
+    CHECK(out_stamp.empty());
+    backend.Save("slot_2", "{not json");
+    CHECK(SlotSaveTimestamp(backend, 2, out_stamp) == Status::InvalidSessionState);
+    CHECK(out_stamp.empty());
+    CHECK(SlotSaveTimestamp(backend, -1, out_stamp) == Status::InvalidStateRef);
+}
+
 // 空槽位加载：必须给出显式错误码而不是静默返回空状态
 TEST(manager_load_empty_slot_returns_error) {
     Graph graph;

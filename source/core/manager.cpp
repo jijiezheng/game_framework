@@ -543,18 +543,48 @@ Status RewindToStep(Session &session, const RewindStore &store, size_t target_st
 
 // ===== 槽位存档 =====
 
-Status CommitSlotSave(SaveBackend &backend, int slot, const Session &session) {
+Status CommitSlotSave(SaveBackend &backend, int slot, const Session &session,
+                      const std::string &saved_at) {
     if (slot < 0) {
         return Status::InvalidStateRef;
     }
     json doc = json::object();
     doc["format"] = kFormatTag;
     doc["slot"] = slot;
+    // 展示用时间元数据：空串也写，保持字段存在；core 只透传，不生成时间。
+    doc["saved_at"] = saved_at;
     doc["silent_steps"] = session.silent_steps;
     doc["suspend_kind"] = SuspendKindToText(session.suspend_kind);
     doc["state"] = StateToJson(session.state);
     // 用 replace 错误处理：非法 UTF-8 不会让存档失败
     return backend.Save(SlotKey(slot), doc.dump(-1, ' ', false, json::error_handler_t::replace));
+}
+
+Status SlotSaveTimestamp(SaveBackend &backend, int slot, std::string &out_stamp) {
+    out_stamp.clear();
+    if (slot < 0) {
+        return Status::InvalidStateRef;
+    }
+    std::string data;
+    const Status load_status = backend.Load(SlotKey(slot), data);
+    if (load_status != Status::Ok) {
+        return load_status;
+    }
+    const json doc = json::parse(data, nullptr, false);
+    if (doc.is_discarded() || !doc.is_object()) {
+        return Status::InvalidSessionState;
+    }
+    const json *format = FindMember(doc, "format");
+    if (format == nullptr || !format->is_string() ||
+        format->get<std::string>() != kFormatTag) {
+        return Status::InvalidSessionState;
+    }
+    // 旧存档没有 saved_at：视为无时间元数据，不判为损坏。
+    const json *stamp = FindMember(doc, "saved_at");
+    if (stamp != nullptr && stamp->is_string()) {
+        out_stamp = stamp->get<std::string>();
+    }
+    return Status::Ok;
 }
 
 Status LoadSlotSave(SaveBackend &backend, int slot, Session &session) {

@@ -98,8 +98,14 @@ Status RewindToStep(Session &session, const RewindStore &store, size_t target_st
                     StepResult &out_result);
 
 // 提交槽位存档：把状态与游标序列化后交给后端持久化
+// saved_at 是宿主生成的展示用时间串（可为空），只做元数据透传，core 不读取系统时钟。
 // 存档不含剧本图：图指针不可持久化，由加载对应剧本重建
-Status CommitSlotSave(SaveBackend &backend, int slot, const Session &session);
+Status CommitSlotSave(SaveBackend &backend, int slot, const Session &session,
+                      const std::string &saved_at = std::string());
+
+// 读取槽位存档的保存时间串：槽位不存在返回 Status::NodeNotFound，
+// 旧存档无该字段时返回 Status::Ok 且 out_stamp 为空；存档损坏返回 Status::InvalidSessionState
+Status SlotSaveTimestamp(SaveBackend &backend, int slot, std::string &out_stamp);
 
 // 读取槽位存档：恢复状态与游标；槽位为空时返回 Status::NodeNotFound
 // 存档内容损坏时返回 Status::InvalidSessionState（变量只接受 bool/number/string/null 标量）

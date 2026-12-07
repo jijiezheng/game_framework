@@ -7,6 +7,7 @@
 #include "platform/switch_backend.h"
 
 #include <cstdio>
+#include <ctime>
 #include <map>
 #include <memory>
 #include <set>
@@ -46,6 +47,23 @@ using ::LoadGlobalState;
 namespace {
 
 constexpr int kDefaultFontSize = 30;
+
+// 存档展示时间：宿主用本地时钟生成 "YYYY-MM-DD HH:MM"，core 只透传字符串。
+// 时间不可用时返回空串，槽位状态退回旧文案"已保存"。
+std::string saveTimeStamp() {
+    const std::time_t now = std::time(nullptr);
+    std::tm local_time;
+#if defined(_WIN32)
+    if (localtime_s(&local_time, &now) != 0) return std::string();
+#else
+    // devkitPro newlib 与 Emscripten 均提供 localtime_r；时区由各自 C 库决定。
+    if (localtime_r(&now, &local_time) == nullptr) return std::string();
+#endif
+    char buffer[32];
+    const std::size_t written =
+        std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M", &local_time);
+    return written == 0 ? std::string() : std::string(buffer, written);
+}
 
 // 容器根可在 SD 卡（解耦部署）或 RomFS（内置样例包）；运行时按存在性探测。
 const char *const kSdContainerRoot = "sdmc:/game_dev/";
@@ -198,7 +216,14 @@ std::map<std::string, std::string> resolvePlatformBindings(
                 warning = "槽位状态读取失败，读取页显示为空";
                 backend.log(warning.c_str());
             }
-            value = occupied ? "已保存" : "空";
+            std::string stamp;
+            if (occupied &&
+                SlotSaveTimestamp(game_backend, slot, stamp) != Status::Ok) {
+                warning = "槽位时间读取失败，读取页不显示时间";
+                backend.log(warning.c_str());
+                stamp.clear();
+            }
+            value = presentation::SlotStatusText(occupied, stamp);
         } else if (source == "global.endings" || source == "global.cgs" ||
                    source == "global.readNodes") {
             value.clear(); // 首版无游戏数据收集；包需自行管理或用静态文本
@@ -313,7 +338,11 @@ std::string system_menu_status(int slot, void *ctx) {
     if (backend->Exists("slot_" + std::to_string(slot), occupied) != Status::Ok) {
         return std::string();
     }
-    return occupied ? "已保存" : "空";
+    std::string stamp;
+    if (occupied && SlotSaveTimestamp(*backend, slot, stamp) != Status::Ok) {
+        stamp.clear(); // 时间损坏不影响占用状态展示
+    }
+    return presentation::SlotStatusText(occupied, stamp);
 }
 
 void stopBgm(platform::PlatformBackend &backend) {
@@ -593,7 +622,7 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
                 const int save_slot = slotFromAction(system_action, "save:");
                 if (save_slot >= 0) {
                     const Status save_status = CommitSlotSave(
-                        game_backend, save_slot, view.stage().session());
+                        game_backend, save_slot, view.stage().session(), saveTimeStamp());
                     if (save_status != Status::Ok) {
                         warning = "存档写入失败";
                         backend.log(warning.c_str());

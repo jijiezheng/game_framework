@@ -45,6 +45,41 @@ struct SettingsMutation {
           changed(false) {}
 };
 
+// 菜单光标环绕移动：只走一步，delta<0 向上、delta>0 向下。
+// count==0 时返回 0；current 越界时先规约到 0；向上越界回末项、向下越界回首项。
+// 供 Main / Save / Load / Settings 各页共用，保证边界行为一致。
+inline std::size_t WrapMenuCursor(std::size_t current, int delta, std::size_t count) {
+    if (count == 0) {
+        return 0;
+    }
+    if (current >= count) {
+        current = 0;
+    }
+    if (delta == 0) {
+        return current;
+    }
+    const long long size = static_cast<long long>(count);
+    long long next = static_cast<long long>(current) + (delta < 0 ? -1 : 1);
+    if (next < 0) {
+        next = size - 1;
+    } else if (next >= size) {
+        next = 0;
+    }
+    return static_cast<std::size_t>(next);
+}
+
+// 槽位状态展示文本：无档显示"空"；有档但无时间元数据保持旧文案"已保存"；
+// 有时间戳时追加时间，供存档/读档页区分同一槽的不同保存时刻。
+inline std::string SlotStatusText(bool occupied, const std::string &stamp) {
+    if (!occupied) {
+        return std::string("空");
+    }
+    if (stamp.empty()) {
+        return std::string("已保存");
+    }
+    return std::string("已保存 ") + stamp;
+}
+
 // 精确匹配框架能力动作；未知动作由 ResolveMenuItems 静默过滤。
 inline bool IsMenuAction(const std::string &action) {
     return action == "menu:save" || action == "menu:load" ||

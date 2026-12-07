@@ -20,8 +20,37 @@ using presentation::MenuPage;
 using presentation::MenuSettings;
 using presentation::ResolveMenuItems;
 using presentation::SettingsMutation;
+using presentation::SlotStatusText;
+using presentation::WrapMenuCursor;
 
 } // namespace
+
+TEST(system_menu_cursor_wraps_both_ends) {
+    // 主菜单默认六项：首项向上回末项、末项向下回首项
+    CHECK(WrapMenuCursor(0, -1, 6) == 5);
+    CHECK(WrapMenuCursor(5, 1, 6) == 0);
+    // 中间项只走一步，不跳格
+    CHECK(WrapMenuCursor(2, -1, 6) == 1);
+    CHECK(WrapMenuCursor(2, 1, 6) == 3);
+    // 存档/读档三槽与设置四项同样环绕
+    CHECK(WrapMenuCursor(0, -1, 3) == 2);
+    CHECK(WrapMenuCursor(2, 1, 3) == 0);
+    CHECK(WrapMenuCursor(0, -1, 4) == 3);
+    CHECK(WrapMenuCursor(3, 1, 4) == 0);
+}
+
+TEST(system_menu_cursor_empty_single_and_stale) {
+    CHECK(WrapMenuCursor(0, -1, 0) == 0);
+    CHECK(WrapMenuCursor(0, 1, 0) == 0);
+    CHECK(WrapMenuCursor(0, -1, 1) == 0);
+    CHECK(WrapMenuCursor(0, 1, 1) == 0);
+    // 越界光标先规约到 0，再按方向移动
+    CHECK(WrapMenuCursor(9, -1, 6) == 5);
+    CHECK(WrapMenuCursor(9, 1, 6) == 1);
+    // delta 为 0 时保持（越界时仍规约）
+    CHECK(WrapMenuCursor(2, 0, 6) == 2);
+    CHECK(WrapMenuCursor(9, 0, 6) == 0);
+}
 
 TEST(system_menu_action_whitelist) {
     CHECK(IsMenuAction("menu:save"));
@@ -181,6 +210,12 @@ TEST(system_menu_settings_action_clamps) {
     CHECK(mutation.bgm_volume == 0);
     CHECK(mutation.se_volume == 0);
     CHECK(mutation.auto_value == 0);
+}
+
+TEST(system_menu_slot_status_shows_save_time) {
+    CHECK(SlotStatusText(false, "2026-12-08 00:13") == "空");
+    CHECK(SlotStatusText(true, "") == "已保存");
+    CHECK(SlotStatusText(true, "2026-12-08 00:13") == "已保存 2026-12-08 00:13");
 }
 
 TEST(system_menu_storyline_action_in_whitelist) {
