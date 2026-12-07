@@ -438,11 +438,10 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
         }
     }
     if (graph_loaded && slot < 0) {
+        // load() 内部首次进入节点发生在返回前：必须在 load 之前绑定总线。
+        view.stage().setDiagnosticBus(&diag_bus);
+        read_collector.Attach(diag_bus);
         ready = view.load(graph);
-        if (ready) {
-            view.stage().setDiagnosticBus(&diag_bus);
-            read_collector.Attach(diag_bus);
-        }
         err = view.lastError();
         if (!ready) {
             fatal_message = err.empty() ? "剧本加载失败" : err;

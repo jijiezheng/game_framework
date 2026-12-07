@@ -813,27 +813,31 @@ TEST(main_declares_diagnostic_bus_and_collector_per_run) {
     }
 }
 
-TEST(main_binds_diagnostic_bus_after_load_and_attach) {
+TEST(main_binds_diagnostic_bus_before_load_and_after_attach) {
     const std::string body = runGameBody(readSource("source/main.cpp"));
     CHECK(!body.empty());
     const std::string load_call = "ready = view.load(graph);";
     const std::string attach_call = "view.stage().attach(graph);";
     const std::string bind_call = "view.stage().setDiagnosticBus(&diag_bus);";
     const std::string collector_call = "read_collector.Attach(diag_bus);";
+    const std::string fresh_call = "if (graph_loaded && slot < 0) {";
 
-    const std::string::size_type load = body.find(load_call);
+    const std::string::size_type fresh = body.find(fresh_call);
+    const std::string::size_type load = body.find(load_call, fresh);
     const std::string::size_type attach = body.find(attach_call);
     const std::string::size_type loop = body.find("while (backend.running())", load);
+    CHECK(fresh != std::string::npos);
     CHECK(load != std::string::npos);
     CHECK(attach != std::string::npos);
     CHECK(loop != std::string::npos);
-    if (load == std::string::npos || attach == std::string::npos) {
+    if (fresh == std::string::npos || load == std::string::npos ||
+        attach == std::string::npos) {
         return;
     }
 
-    const std::string::size_type load_bind = body.find(bind_call, load);
+    const std::string::size_type load_bind = body.find(bind_call, fresh);
     const std::string::size_type attach_bind = body.find(bind_call, attach);
-    const std::string::size_type load_collector = body.find(collector_call, load);
+    const std::string::size_type load_collector = body.find(collector_call, fresh);
     const std::string::size_type attach_collector = body.find(collector_call, attach);
     CHECK(load_bind != std::string::npos);
     CHECK(attach_bind != std::string::npos);
@@ -844,18 +848,26 @@ TEST(main_binds_diagnostic_bus_after_load_and_attach) {
         attach_collector == std::string::npos) {
         return;
     }
-    // 两条进入路径各自绑定；绑定必须紧跟 load / attach，且早于游戏循环首次推进。
-    CHECK(load_bind > load);
-    CHECK(load_bind - load < 120);
+    // 新鲜会话：绑定必须在 load 之前，否则首个节点在绑定前就进入核心。
+    CHECK(load_bind > fresh);
+    CHECK(load_bind < load);
+    CHECK(load - load_bind < 120);
+    CHECK(load_collector > load_bind);
+    CHECK(load_collector < load);
+    CHECK(load - load_collector < 120);
+    // 恢复路径顺序不变：attach → setDiagnosticBus → Attach。
     CHECK(attach_bind > attach);
     CHECK(attach_bind - attach < 120);
-    CHECK(load_collector > load_bind);
-    CHECK(load_collector - load < 160);
     CHECK(attach_collector > attach_bind);
     CHECK(attach_collector - attach < 160);
+    CHECK(attach_bind != load_bind);
+    CHECK(attach_collector != load_collector);
     if (loop != std::string::npos) {
+        CHECK(load < loop);
         CHECK(load_bind < loop);
+        CHECK(load_collector < loop);
         CHECK(attach_bind < loop);
+        CHECK(attach_collector < loop);
     }
 }
 

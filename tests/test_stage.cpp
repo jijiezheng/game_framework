@@ -1058,6 +1058,21 @@ TEST(stage_set_diagnostic_bus_enables_read_node_collection) {
         "{\"dialogue\":{\"text\":\"b\"}}"
     });
 
+    // 宿主在 load 之前绑定：入口节点也必须由 collector 捕获。
+    // 该场景独立于下方 load 之后再绑定的旧用例，互不污染订阅集合。
+    {
+        DiagnosticBus entry_bus;
+        ReadNodeCollector reader;
+        CHECK(reader.Attach(entry_bus) == Status::Ok);
+        Stage prebound(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+        prebound.setDiagnosticBus(&entry_bus);
+        CHECK(prebound.load(graph));
+        CHECK(prebound.nodeId() == graph.entry_node_id);
+        CHECK(reader.ReadNodes().count(graph.entry_node_id) == 1);
+        CHECK(reader.ReadNodes().size() == 1);
+        CHECK(reader.Detach() == Status::Ok);
+    }
+
     DiagnosticBus bus;
     ReadNodeCollector collector;
     CHECK(collector.Attach(bus) == Status::Ok);

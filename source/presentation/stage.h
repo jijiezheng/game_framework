@@ -173,11 +173,18 @@ public:
         mError.clear();
     }
 
-    // 宿主在 attach / load 之后显式绑定诊断总线；attach 的置空语义保持不变。
-    void setDiagnosticBus(core::DiagnosticBus *bus) { mSession.diag = bus; }
+    // 记住总线供 load() 在 attach() 重置后重绑；立即生效供 restore 路径。
+    // attach 的置空语义保持不变。
+    void setDiagnosticBus(core::DiagnosticBus *bus) {
+        mPendingBus = bus;
+        mSession.diag = bus;
+    }
 
     bool load(const Graph &graph) {
         attach(graph);
+        // attach() 冻结语义会清空 mSession.diag；用宿主记住的总线重绑，
+        // 确保首个节点的 node_entered 也能被 collector 捕获。
+        mSession.diag = mPendingBus;
         return applyStep(StepUntilSuspendOrEnd(mSession));
     }
 
@@ -765,6 +772,7 @@ private:
     StopSeFn mStopSe;
     void *mStopContext;
     bool mTimedRestoreSuppressed;
+    core::DiagnosticBus *mPendingBus = nullptr;
     Session mSession;
     StepResult mStep;
     ContentView mContent;
