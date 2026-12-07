@@ -51,6 +51,8 @@
 #include "test_dialogue_box.cpp"
 // 说话人名牌 manifest / 布局换算单测同样并入本翻译单元，不新增 CMake 测试源文件
 #include "test_nameplate.cpp"
+// 故事线布局纯函数单测同样并入本翻译单元，不新增 CMake 测试源文件
+#include "test_storyline_layout.cpp"
 // 包校验模块单测同样并入本翻译单元，不新增 CMake 测试源文件
 #include "test_pack_validation.cpp"
 // Fatal 屏无字体诊断显示单测同样并入本翻译单元
