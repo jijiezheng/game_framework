@@ -275,7 +275,7 @@ void VnView::handleMenuInput(platform::InputMask down) {
                 stepSetting(3, 1);
             } else if (action == "menu:skip") {
                 mStage.skipToChoice(64);
-                mTypewriter.revealAll();
+                mForceRevealAll = true;
                 // closeMenu 内部已清零节奏与 timed，勿重复调用。
                 closeMenu();
             } else {
@@ -364,9 +364,13 @@ bool VnView::load(const Graph &graph) {
 void VnView::update(platform::InputMask down, float dt) {
     // 菜单输入先于 finished() 门禁，但 handleMenuInput 对终态早退，
     // 故"终态被菜单键打开/关闭"的表述不成立：此处仅为顺序，不改变终态不响应菜单的事实。
+    const bool menu_was_open = (mMenuPage != presentation::MenuPage::Closed);
     handleMenuInput(down);
     if (mMenuPage != presentation::MenuPage::Closed) {
         return;
+    }
+    if (menu_was_open) {
+        down = platform::kInputNone;  // swallow the key that closed the menu
     }
     if (mStage.finished()) {
         return;

@@ -643,7 +643,8 @@ TEST(main_handles_set_actions_and_preserves_save_load) {
 TEST(vnview_menu_skip_branch_wires_fast_forward) {
     // 极速必须在 Main 页 A 确认分支里完成：静默推进 → 落点全显 → 关菜单。
     // clearPaceAndTimed 由 closeMenu 内部唯一调用，分支内不得重复清零。
-    const std::string body = memberBody(readSource("source/vnview.cpp"),
+    const std::string src = readSource("source/vnview.cpp");
+    const std::string body = memberBody(src,
         "void VnView::handleMenuInput(platform::InputMask");
     CHECK(!body.empty());
     const std::string::size_type skip = body.find("action == \"menu:skip\"");
@@ -656,10 +657,25 @@ TEST(vnview_menu_skip_branch_wires_fast_forward) {
     }
     const std::string branch = body.substr(skip, settings - skip);
     CHECK(contains(branch, "skipToChoice(64)"));
-    CHECK(contains(branch, "revealAll()"));
+    CHECK(contains(branch, "mForceRevealAll = true"));
     CHECK(contains(branch, "closeMenu()"));
     CHECK(!contains(branch, "clearPaceAndTimed()"));
     CHECK(!contains(branch, "mSystemAction("));
+
+    // 关菜单的同一帧必须吞掉按键，否则 A/B/X 会继续驱动游戏逻辑。
+    const std::string update_body = memberBody(src,
+        "void VnView::update(platform::InputMask down, float dt)");
+    CHECK(contains(update_body, "menu_was_open"));
+    CHECK(contains(update_body, "down = platform::kInputNone"));
+    const std::string::size_type guard =
+        update_body.find("mMenuPage != presentation::MenuPage::Closed");
+    const std::string::size_type swallow =
+        update_body.find("down = platform::kInputNone");
+    CHECK(guard != std::string::npos);
+    CHECK(swallow != std::string::npos);
+    if (guard != std::string::npos && swallow != std::string::npos) {
+        CHECK(guard < swallow);
+    }
 }
 
 TEST(vnview_menu_skip_branch_precedes_settings_fallthrough) {
