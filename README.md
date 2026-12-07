@@ -2,7 +2,7 @@
 
 跨平台 Galgame 运行时框架。**框架与游戏内容解耦**：编译产物 `.nro` 只含引擎代码，不含任何剧本、图片、音频或字体；游戏以独立资源包的形式在运行时加载。换游戏只需替换 SD 卡上的包目录，框架程序不动。
 
-当前目标平台是 Nintendo Switch（libnx + SDL2）；core / presentation / shell 三层零平台头，桌面与 Web 后端尚未实现。
+当前目标平台是 Nintendo Switch（libnx + SDL2）与 Web/Emscripten；core / presentation / shell 三层零平台头，桌面后端尚未实现。Web 代码已落地，但 WASM 构建与浏览器烟测因 emcc 缺失尚未验证。
 
 ---
 
@@ -49,6 +49,9 @@ docs/                     契约 / 开发指南 / 真机验证清单 / 交接文
 romfs/                    默认构建只保留 .gitkeep，不含游戏数据
 tests/                    host 单测（test_main.cpp 直接 include 新增测试）
 tools/                    辅助小工具
+build_web.sh              Web/Emscripten 构建脚本
+web_shell.html            emcc --shell-file 使用的 HTML 外壳模板
+web/                      Web 产物目录与 smoke 用 package.json
 ```
 
 `gamepack_sd/` 是从外部真实素材组装的运行时交付物，可重建、不入库（见 `docs/switch-verification-checklist.md` 附 B）。
@@ -70,6 +73,29 @@ cmake --build tests/build -j 4 && ./tests/build/core_tests.exe
 当前基线：host **220/220** 通过；Switch 默认构建 EXIT=0；`romfs/` 只有 `.gitkeep`。样例包打包验证用 `make clean && make ROMFS=examples/sample_gamepack`，验证完 `make clean && make` 恢复。
 
 > 剧本/资源变更后必须 `make clean && make`——增量 make 检测不到 romfs 内容变化，会继续打包旧数据。
+
+### Web / Emscripten 构建（代码就绪，构建未验证）
+
+```bash
+# 需要 emsdk/emcc（当前环境未安装）
+bash build_web.sh                       # 默认预载 gamepack_sd/game_dev，缺失时回退 examples/sample_gamepack
+bash build_web.sh path/to/other/pack    # 显式指定 PACK_ROOT
+bash tools/check_web_build.sh           # 检查 web/index.html + game.js/wasm/data
+
+python -m http.server 8000 --directory web
+# 浏览器打开 http://127.0.0.1:8000/index.html，点击“点击开始”后再输入
+```
+
+首屏由 `web_shell.html` 提供：1280×720 等比缩放画布、加载进度条、启动遮罩、诊断区与触屏虚拟按键；对白 / 标题 / 菜单文字仍由 SDL 画在 canvas 内。键盘与触屏统一走 `Module._web_push_key(code)`（DOM `KeyboardEvent.code`，与 `source/platform/web_input_map.h` 一致），存档镜像到 `localStorage['vn_framework_store:sdmc:/game_dev_save.json']`。
+
+浏览器烟测：
+
+```bash
+cd web && npm install && npm run smoke
+# 或仓库根：node tests/web_smoke.mjs
+```
+
+完整步骤与前置条件见 `docs/web-verification-checklist.md`。**已知限制**：首版不支持鼠标直接点选项（用方向键 + 确认键操作）；emcc/WASM 产物与 playwright 均尚未安装，上述构建和烟测从未实际执行，当前 `tools/check_web_build.sh` 预期失败。
 
 ---
 
@@ -105,6 +131,7 @@ cmake --build tests/build -j 4 && ./tests/build/core_tests.exe
 | `docs/framework-game-contract.md` | 框架—游戏契约：manifest schema、content 透传、版本兼容矩阵 |
 | `docs/galgame-authoring-guide.md` | 开发指南：目录、数据格式、校验、踩坑 |
 | `docs/switch-verification-checklist.md` | 真机验收清单（解耦部署版） |
+| `docs/web-verification-checklist.md` | Web 构建 / 浏览器烟测清单（构建未验证） |
 | `docs/HANDOFF.md` | 接手总览与当前状态 |
 | `docs/superpowers/specs/` | 各里程碑设计规格（历史决策快照） |
 | `docs/superpowers/plans/` | 各里程碑实施计划（历史决策快照） |

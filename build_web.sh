@@ -46,13 +46,15 @@ emcc "${SOURCES[@]}" \
     -sASYNCIFY=1 -sALLOW_MEMORY_GROWTH=1 \
     -sEXPORTED_RUNTIME_METHODS='["FS","ccall","cwrap"]' \
     --preload-file "$PACK_ROOT@/sdmc:/game_dev" \
+    --shell-file web_shell.html \
     -o web/index.html
 
 # emcc 以输出名为前缀生成 index.js/wasm/data；再复制成约定的 game.* 名称，
-# 便于 Task 7 用 --shell-file 重新生成 index.html 时仍沿用本脚本。
+# Task 7 的 web_shell.html 直接生成同一份 web/index.html。
 cp web/index.js web/game.js
 cp web/index.wasm web/game.wasm
 cp web/index.data web/game.data
 
-# 若打包器不接受带冒号的 --preload-file 目标路径：不改 C++，改由 Task 7 的
-# HTML 外壳在 Module.preRun 中用 FS.createPath + FS.writeFile 写入 /sdmc:/game_dev。
+# 若打包器不接受带冒号的 --preload-file 目标路径：web_shell.html 的
+# Module.preRun 已兜底创建 /sdmc: 与 /romfs: 目录；逐文件 FS.writeFile 退路
+# 待 emcc 实测后再决定是否需要。

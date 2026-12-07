@@ -1,0 +1,11 @@
+{
+  "name": "galgame-web-smoke",
+  "private": true,
+  "description": "Playwright smoke test for the Emscripten Web build",
+  "scripts": {
+    "smoke": "node ../tests/web_smoke.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.65.2"
+  }
+}
