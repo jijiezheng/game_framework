@@ -48,7 +48,8 @@
 | `assets` | object | 否 | `assetId` → 相对游戏包根目录的资源路径；未声明时框架不解析资源路径 |
 | `credits` | array | 否 | 制作人员列表，数组顺序保留；每项为含 `role`/`name` 字符串字段的对象，非对象或缺字段的条目忽略；未声明时为空 |
 | `dialogue_box` | object | 否 | 全局对话框布局（**包级展示配置，不属于 `content`**）：含 `rect` / `color` / `opacity` / `text_rect` / `line_height` / `choice_lines` 六字段，以及可选子对象 `nameplate`（说话人名牌，见 §2.3）；矩形为 0..1 归一化坐标（相对 1280×720）。`rect` 缺失 / 非法，或 `text_rect` **声明后**非法 → 整项按未声明处理、回退旧顶部布局；`text_rect` 缺失则由 `rect` 内缩推导。`nameplate` 非法只禁用名牌自身，不影响对话框。`format_version` 保持 `1`。详见 §2.3 |
-| `system_menu` | object | 否 | 游戏内系统菜单（**包级展示配置，不属于 `content`**）：可选 `title` 与 `items[]`（每项含 `label` / `action`）；菜单项 `action` 仅限框架能力白名单 `menu:save` / `menu:load` / `menu:auto` / `menu:settings` / `menu:skip`（极速推进到下一个选择点）。未声明时框架提供默认五项（含极速）；非法项静默跳过，不 Fatal。`format_version` 保持 `1`。详见 §2.4 |
+| `system_menu` | object | 否 | 游戏内系统菜单（**包级展示配置，不属于 `content`**）：可选 `title` 与 `items[]`（每项含 `label` / `action`）；菜单项 `action` 仅限框架能力白名单 `menu:save` / `menu:load` / `menu:auto` / `menu:settings` / `menu:skip`（极速推进到下一个选择点）/ `menu:storyline`（只读故事线）。未声明时框架提供默认六项；非法项静默跳过，不 Fatal。`format_version` 保持 `1`。详见 §2.4 |
+| `storyline` | object | 否 | 只读故事线覆盖层（**包级展示配置，不属于 `content`**）：可选 `title`、`nodes[]`（`id` / `label` / `x` / `y` / `w` / `h`，归一化 `0..1`，相对 1280×720）与 `links[]`（`from` / `to` 节点 id）。节点是包侧关键节点白名单，点亮状态来自 `GlobalState.read_nodes` 的精确 `node_id`；只读、无点击 / 无跳转，非法项静默跳过、不 Fatal。未声明时覆盖层显示空态文案。`format_version` 保持 `1`。详见 §2.5 |
 
 示例：
 
@@ -141,7 +142,7 @@
 
 ### 2.4 游戏内系统菜单 `system_menu`（表现层版本约定，非核心契约）
 
-`system_menu` 是 manifest 根的**可选对象**，整包一套，**不属于 `content`**，核心不解析它，**不提升 `format_version`（仍为 `1`）**，存档字段不变，也不产生任何 Fatal。未声明（或非对象）时框架仍提供默认五项菜单（新增「极速」），旧包行为仅多出 X 键入口。用法示例：
+`system_menu` 是 manifest 根的**可选对象**，整包一套，**不属于 `content`**，核心不解析它，**不提升 `format_version`（仍为 `1`）**，存档字段不变，也不产生任何 Fatal。未声明（或非对象）时框架仍提供默认六项菜单（含「极速」与「故事线」），旧包行为仅多出 X 键入口。用法示例：
 
 ```json
 "system_menu": {
@@ -151,14 +152,38 @@
     { "label": "读档", "action": "menu:load" },
     { "label": "自动推进", "action": "menu:auto" },
     { "label": "设置", "action": "menu:settings" },
-    { "label": "极速", "action": "menu:skip" }
+    { "label": "极速", "action": "menu:skip" },
+    { "label": "故事线", "action": "menu:storyline" }
   ]
 }
 ```
 
-`title` 为可选字符串，缺省 `"系统菜单"`；`items` 为可选数组，缺省即上述五项。`items[].label` 可省略（空串用 action 对应默认文案）；`items[].action` 必须是框架能力白名单之一：`menu:save`（打开 3 槽存档页）、`menu:load`（打开 3 槽读档页）、`menu:auto`（就地切换自动推进）、`menu:settings`（就地设置文字速度 / BGM / SE / 自动推进，实时生效并即时存盘）、`menu:skip`（极速推进到下一个选择点，见下）。白名单**只含框架系统能力，不含游戏内容**；`system_menu` 非对象、`items` 非数组、单项非对象或 `action` 不在白名单时该项静默跳过，解析后为空则回默认五项。
+`title` 为可选字符串，缺省 `"系统菜单"`；`items` 为可选数组，缺省即上述六项。`items[].label` 可省略（空串用 action 对应默认文案）；`items[].action` 必须是框架能力白名单之一：`menu:save`（打开 3 槽存档页）、`menu:load`（打开 3 槽读档页）、`menu:auto`（就地切换自动推进）、`menu:settings`（就地设置文字速度 / BGM / SE / 自动推进，实时生效并即时存盘）、`menu:skip`（极速推进到下一个选择点，见下）、`menu:storyline`（打开只读故事线，见 §2.5）。白名单**只含框架系统能力，不含游戏内容**；`system_menu` 非对象、`items` 非数组、单项非对象或 `action` 不在白名单时该项静默跳过，解析后为空则回默认六项。
 
 `menu:skip` 语义：从当前会话逐节点静默推进（`SubmitAdvance`），遇 `NeedChoice` 停、无选择支则推进到 `Ended` 停、`Error` 立即停并保留错误态；单次最多 64 节点，到达上限停在当前节点且不算错。静默指**逐节点不触发 SE / 语音 / 逐节点 BGM 请求 / 行 cue**，只更新核心会话与表现层快照；落点文本立即全显，BGM 在落点按最终 presentation 快照重设一次（不逐节点切换）。历史按 `SubmitAdvance` 逐节点**计入**，与手动推进一致，不做裁剪。`core` / 内容契约 / 存档格式不变，`format_version` 仍为 `1`。按键语义与交互流程见 `docs/galgame-authoring-guide.md` §4.7，真机验收见 `docs/switch-verification-checklist.md` §7c。
+
+### 2.5 只读故事线 `storyline`（表现层版本约定，非核心契约）
+
+`storyline` 是 manifest 根的**可选对象**，整包一套，**不属于 `content`**，核心不解析它，**不提升 `format_version`（仍为 `1`）**，存档字段不变，也不产生任何 Fatal。未声明 / 非对象 / 全部字段非法时覆盖层仍可打开，显示空态文案「（未配置故事线）」，不崩溃。`nodes[]` 是包侧**关键节点白名单**（框架不判断章节 / 结局，也不从剧本图自动推导布局）：每项含 `id`（与 `story.graph.json` 的节点 id 一致）、`label`（显示名，空串回退 `id`）、`x` / `y` / `w` / `h`（归一化 `0..1`，相对 1280×720，由布局层 `llround` 映射；越界 / 零尺寸的单个节点被忽略）。`links[]` 每项含 `from` / `to`（节点 id），方向由声明决定，引用非白名单节点的连线被忽略；节点与连线都按声明顺序保留。点亮状态来自 `GlobalState.read_nodes` 的**精确 `node_id`** 匹配（已读高亮并带「已读」文字标识，未读暗色并带「未读」文字标识，不靠单一颜色区分）；状态跨会话持久化，宿主在存档提交点与退出路径写回全局存档。故事线**只读**：无选中态、无点击命中、无节点跳转、不发出任何 system action，也不使用快照回溯。配置完全由包声明，框架不内置任何剧本结构或节点内容。示例（spec §3）：
+
+```json
+"storyline": {
+  "title": "故事线",
+  "nodes": [
+    { "id": "_START", "label": "序章",     "x": 0.08, "y": 0.10, "w": 0.12, "h": 0.09 },
+    { "id": "STITLE",  "label": "分歧点",   "x": 0.38, "y": 0.10, "w": 0.12, "h": 0.09 },
+    { "id": "D1A_0001","label": "路线 A",   "x": 0.68, "y": 0.05, "w": 0.12, "h": 0.09 },
+    { "id": "D1B_0001","label": "路线 B",   "x": 0.68, "y": 0.22, "w": 0.12, "h": 0.09 }
+  ],
+  "links": [
+    { "from": "_START", "to": "STITLE" },
+    { "from": "STITLE", "to": "D1A_0001" },
+    { "from": "STITLE", "to": "D1B_0001" }
+  ]
+}
+```
+
+`title` 空串 / 缺省用默认 `"故事线"`；未知字段忽略，非法条目静默跳过。按键语义与入口见 `docs/galgame-authoring-guide.md` §4.8，真机验收见 `docs/switch-verification-checklist.md` §7d。
 
 ---
 

@@ -235,8 +235,7 @@ void VnView::handleMenuInput(platform::InputMask down) {
     // X 的菜单开合已在上方 menu_pressed 分支处理；方向键在这里无命中语义。
     if (mMenuPage == presentation::MenuPage::Storyline) {
         if ((down & (platform::kInputConfirm | platform::kInputCancel)) != 0) {
-            mMenuPage = presentation::MenuPage::Main;
-            mMenuCursor = 0;
+            enterPage(presentation::MenuPage::Main);
             return;
         }
         return;

@@ -399,6 +399,7 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
                 stopSeCallback, &audio_ctx, dialogue_box, nameplate);
     view.setSystemAction(&recordSystemAction, &system_action);
     view.setSystemMenu(pack.manifest.system_menu);
+    view.setStoryline(pack.manifest.storyline);
     view.setMenuSettings(settings.text_speed, settings.bgm_volume,
                          settings.se_volume, settings.auto_advance);
     view.setSlotStatus(&system_menu_status, &game_backend);

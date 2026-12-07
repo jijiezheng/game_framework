@@ -936,6 +936,22 @@ TEST(stage_exposes_diagnostic_bus_setter_shape) {
 
 // ===== T4：故事线入口与只读覆盖层（源码形状） =====
 
+TEST(main_wires_storyline_after_system_menu) {
+    // 包配置了 storyline 也必须注入 VnView，否则覆盖层永远显示空态。
+    const std::string body = runGameBody(readSource("source/main.cpp"));
+    CHECK(!body.empty());
+    const std::string wire = "view.setStoryline(pack.manifest.storyline);";
+    const std::string::size_type storyline = body.find(wire);
+    const std::string::size_type menu = body.find("view.setSystemMenu(");
+    CHECK(storyline != std::string::npos);
+    CHECK(menu != std::string::npos);
+    if (storyline == std::string::npos || menu == std::string::npos) {
+        return;
+    }
+    CHECK(storyline > menu);
+    CHECK(storyline - menu < 120);
+}
+
 TEST(vnview_storyline_action_precedes_settings_fallthrough) {
     const std::string body = memberBody(readSource("source/vnview.cpp"),
         "void VnView::handleMenuInput(platform::InputMask");
@@ -967,7 +983,7 @@ TEST(vnview_storyline_page_returns_to_main) {
         body.find("mMenuPage == presentation::MenuPage::Storyline");
     CHECK(guard != std::string::npos);
     const std::string::size_type back =
-        body.find("mMenuPage = presentation::MenuPage::Main", guard);
+        body.find("enterPage(presentation::MenuPage::Main)", guard);
     const std::string::size_type cancel =
         body.find("(down & platform::kInputCancel) != 0", guard);
     CHECK(back != std::string::npos);
