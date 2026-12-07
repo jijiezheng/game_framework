@@ -31,6 +31,8 @@ constexpr int kLineH = 40;
 
 // 普通节点一屏行数：(720 - 96 - 60) / 40 = 14
 constexpr int kBodyLines = 14;
+// 分帧极速每帧推进的批大小：足够快，又不会在单帧内跑满长链造成卡顿。
+constexpr int kFastForwardStepsPerFrame = 16;
 // 选项模式要给底部选项面板让位，压到 5 行
 constexpr int kChoiceBodyLines = 5;
 
@@ -279,8 +281,9 @@ void VnView::handleMenuInput(platform::InputMask down) {
             } else if (action == "menu:auto") {
                 stepSetting(3, 1);
             } else if (action == "menu:skip") {
-                mStage.skipToChoice(64);
-                mForceRevealAll = true;
+                // 跨帧推进：菜单只置标志并关闭覆盖层；实际推进在 update 每帧
+                // 进行一批，避免单帧跑满 64 步造成卡顿，且能跨越任意长度长链。
+                mFastForwarding = true;
                 // closeMenu 内部已清零节奏与 timed，勿重复调用。
                 closeMenu();
             } else if (action == "menu:storyline") {
@@ -395,6 +398,14 @@ void VnView::update(platform::InputMask down, float dt) {
     if (mStage.finished()) {
         return;
     }
+    // 分帧极速：推进期间吞掉全部玩家输入，避免手动/定时/自动推进抢同一帧。
+    // 起点若已是落点（NeedChoice），无需推进，直接清标志。
+    if (mFastForwarding) {
+        down = platform::kInputNone;
+        if (mStage.kind() != StepResult::Kind::NeedAdvance) {
+            mFastForwarding = false;
+        }
+    }
     mPace.observeInput(down != platform::kInputNone);
     // dt 为秒；负数按 0 处理，避免把时间倒流喂给 cue 调度
     const int ms = std::max(0, static_cast<int>(dt * 1000.0f));
@@ -461,12 +472,21 @@ void VnView::update(platform::InputMask down, float dt) {
         }
     } else if (mStage.kind() == StepResult::Kind::NeedAdvance) {
         const int timed_delay_ms = mStage.autoAdvanceDelayMs();
-        if (mStage.timedAutoDelayInvalid() &&
+        if (!mFastForwarding && mStage.timedAutoDelayInvalid() &&
             mTimedDelayDiag.shouldLog(mStage.nodeId())) {
             printf("VNView: timed node %s has invalid autoDelayMs, falling back to manual\n",
                    mStage.nodeId().c_str());
         }
-        if (confirm && !mTypewriter.completed()) {
+        if (mFastForwarding) {
+            // 每帧推进一批，跨帧累计，不受单次 64 步上限约束。
+            // 落点（NeedChoice / Ended / Error）清标志并整页全显；
+            // 之后正常走换页检测，落点画面与手动推进一致。
+            mStage.skipToChoice(kFastForwardStepsPerFrame);
+            if (mStage.kind() != StepResult::Kind::NeedAdvance) {
+                mFastForwarding = false;
+                mForceRevealAll = true;
+            }
+        } else if (confirm && !mTypewriter.completed()) {
             // 未全显：A 只全显当前页，不翻页，也不走跳过语义
             revealAllText();
         } else if (confirm) {

@@ -125,6 +125,9 @@ public:
     std::size_t flashQueueSize() const { return mFlashQueue.size(); }
     bool mapFadeActive() const { return mMapFade.active(); }
 
+    // 分帧极速进行中；宿主据此抑制中间 BGM 快照重设，只在落点同步一次。
+    bool isFastForwarding() const { return mFastForwarding; }
+
 private:
     SDL_Renderer *mRen;
     TTF_Font *mFont;
@@ -153,6 +156,8 @@ private:
     std::string mLastNodeId;
     std::size_t mLastPage = 0;
     bool mForceRevealAll = false;
+    // 分帧极速：菜单只置位，update 每帧推进一批直到 NeedChoice/Ended/Error。
+    bool mFastForwarding = false;
 
     // 背景过渡：独立于打字机的视觉节点基线与纹理状态
     presentation::BackgroundFade mFade;

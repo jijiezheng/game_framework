@@ -669,9 +669,11 @@ TEST(vnview_menu_skip_branch_wires_fast_forward) {
         return;
     }
     const std::string branch = body.substr(skip, settings - skip);
-    CHECK(contains(branch, "skipToChoice(64)"));
-    CHECK(contains(branch, "mForceRevealAll = true"));
+    // 新设计：菜单只置跨帧标志 + 关菜单；不再同步跑 64 步，也不在这里全显。
+    CHECK(contains(branch, "mFastForwarding = true"));
     CHECK(contains(branch, "closeMenu()"));
+    CHECK(!contains(branch, "skipToChoice("));
+    CHECK(!contains(branch, "mForceRevealAll"));
     CHECK(!contains(branch, "clearPaceAndTimed()"));
     CHECK(!contains(branch, "mSystemAction("));
 
@@ -756,7 +758,7 @@ TEST(main_resyncs_bgm_inside_loop_after_signature_change) {
     const std::string body = src.substr(loop, tail - loop);
     const std::string::size_type update = body.find("view.update(down, dt);");
     const std::string::size_type guard =
-        body.find("if (current_bgm_signature != last_bgm_signature)");
+        body.find("!view.isFastForwarding() && current_bgm_signature != last_bgm_signature");
     const std::string::size_type sync =
         body.find("syncBgmSnapshot(backend, view.stage().presentation(), resolve_ctx);");
     const std::string::size_type keep =
@@ -787,6 +789,72 @@ TEST(main_resyncs_bgm_inside_loop_after_signature_change) {
             CHECK(contains(op, "asset_id != other.asset_id"));
             CHECK(contains(op, "loop != other.loop"));
         }
+    }
+}
+
+// ===== 分帧极速：VnView 状态机与主循环接线（源码形状） =====
+
+TEST(vnview_fast_forward_uses_persistent_state_not_one_shot) {
+    const std::string header = readSource("source/vnview.h");
+    const std::string src = readSource("source/vnview.cpp");
+
+    // 极速是跨帧状态：必须持有标志位，而非在单个菜单回调里一次跑完。
+    CHECK(contains(header, "bool mFastForwarding = false;"));
+    CHECK(contains(header, "bool isFastForwarding() const"));
+
+    const std::string menu =
+        memberBody(src, "void VnView::handleMenuInput(platform::InputMask");
+    const std::string::size_type skip = menu.find("action == \"menu:skip\"");
+    CHECK(skip != std::string::npos);
+    if (skip == std::string::npos) {
+        return;
+    }
+    // 截到下一个 else-if，避免跨分支误判。
+    const std::string::size_type next = menu.find("} else if (action == ", skip + 1);
+    const std::string branch = menu.substr(skip, next == std::string::npos ? 400
+                                                                          : next - skip);
+    // 菜单只置标志并关菜单，不再同步 skipToChoice(64)。
+    CHECK(contains(branch, "mFastForwarding = true"));
+    CHECK(contains(branch, "closeMenu()"));
+    CHECK(!contains(branch, "skipToChoice("));
+}
+
+TEST(vnview_fast_forward_advances_in_update_until_landing) {
+    const std::string src = readSource("source/vnview.cpp");
+    const std::string upd =
+        memberBody(src, "void VnView::update(platform::InputMask down, float dt)");
+    CHECK(!upd.empty());
+
+    // 分帧推进体：每帧一批，到 NeedChoice/Ended/Error 清标志 + 落点全显。
+    CHECK(contains(upd, "if (mFastForwarding)"));
+    CHECK(contains(upd, "skipToChoice("));
+    CHECK(contains(upd, "mFastForwarding = false"));
+    CHECK(contains(upd, "mForceRevealAll = true"));
+
+    // 推进期间吞掉玩家输入，避免与手动/自动推进抢占同一帧。
+    const std::string::size_type ff = upd.find("if (mFastForwarding)");
+    const std::string::size_type swallow =
+        upd.find("down = platform::kInputNone", ff);
+    CHECK(ff != std::string::npos);
+    if (ff != std::string::npos && swallow != std::string::npos) {
+        CHECK(swallow > ff);
+    }
+}
+
+TEST(main_suppresses_bgm_resync_during_fast_forward) {
+    const std::string src = readSource("source/main.cpp");
+    const std::string body = runGameBody(src);
+    CHECK(!body.empty());
+
+    // BGM 门禁：推进中必须抑制快照重设，只在落点同步一次。
+    const std::string guard =
+        "!view.isFastForwarding() && current_bgm_signature != last_bgm_signature";
+    CHECK(contains(body, guard.c_str()));
+    const std::string::size_type at = body.find(guard);
+    if (at != std::string::npos) {
+        const std::string tail = body.substr(at, 400);
+        CHECK(contains(tail, "syncBgmSnapshot(backend"));
+        CHECK(contains(tail, "last_bgm_signature = current_bgm_signature"));
     }
 }
 

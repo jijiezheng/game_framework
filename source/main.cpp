@@ -571,10 +571,12 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
             }
 
             view.update(down, dt);
-            // 极速落点等静默快照变更：按最终快照重设一次，中间声明不逐节点触发。
+            // 静默快照变更（读档恢复 / 极速落点）按最终快照重设一次。
+            // 分帧极速进行中必须抑制：中间每帧都在换节点，若逐帧重设会退化成
+            // 逐节点播放 BGM；落点清标志后本门禁放行，只同步一次。
             const BgmSignature current_bgm_signature =
                 makeBgmSignature(view.stage().presentation());
-            if (current_bgm_signature != last_bgm_signature) {
+            if (!view.isFastForwarding() && current_bgm_signature != last_bgm_signature) {
                 syncBgmSnapshot(backend, view.stage().presentation(), resolve_ctx);
                 last_bgm_signature = current_bgm_signature;
             }

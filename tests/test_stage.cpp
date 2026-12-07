@@ -1050,6 +1050,41 @@ TEST(stage_skip_to_choice_keeps_core_error) {
     CHECK(stage.finished() == false);
 }
 
+// ===== 分帧极速：小批量多次推进跨越远超 64 步的长链 =====
+
+TEST(stage_skip_to_choice_chunked_reaches_distant_choice) {
+    // 分帧极速的核心保证：把长链拆成多帧、每帧推一批，累计可跨越任意长度，
+    // 不受单次 64 步上限约束，最终仍精确停在 choice 挂起点。
+    std::vector<std::string> contents;
+    for (int i = 0; i < 140; ++i) {
+        contents.push_back("{\"dialogue\":{\"text\":\"L" + std::to_string(i) + "\"}}");
+    }
+    Graph graph = MakeChoiceChain(contents);
+    MakeAutoPrefix(graph); // 前 139 条边为 auto；第 140 节点保留 choice 落点
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+
+    CHECK(stage.load(graph));
+    CHECK(stage.kind() == StepResult::Kind::NeedAdvance);
+
+    // 单帧 64 步不足以到达第 140 节点的 choice：这正是旧实现的失败点。
+    CHECK(stage.skipToChoice(64) == 64);
+    CHECK(stage.kind() == StepResult::Kind::NeedAdvance);
+    CHECK(stage.nodeId() != "S_140");
+
+    // 模拟分帧：每帧推进 16 步，累计直到离开 NeedAdvance。
+    int total = 64;
+    for (int frame = 0; frame < 20 && stage.kind() == StepResult::Kind::NeedAdvance;
+         ++frame) {
+        const int advanced = stage.skipToChoice(16);
+        CHECK(advanced >= 0);
+        total += advanced;
+    }
+    CHECK(total >= 64);
+    CHECK(stage.kind() == StepResult::Kind::NeedChoice);
+    CHECK(stage.nodeId() == "S_140");
+    CHECK(stage.error().empty());
+}
+
 // ===== T3：诊断总线绑定与已读节点收集 =====
 
 TEST(stage_set_diagnostic_bus_enables_read_node_collection) {
