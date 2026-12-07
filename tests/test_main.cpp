@@ -43,6 +43,8 @@
 #include "test_reading_pace.cpp"
 // Switch 后端可 host 测试的纯逻辑单测同样并入本翻译单元
 #include "test_switch_backend_contract.cpp"
+// Web 键码到 InputMask 的纯函数单测同样并入本翻译单元
+#include "test_web_input_map.cpp"
 // 系统菜单纯函数单测同样并入本翻译单元，不新增 CMake 测试源文件
 #include "test_system_menu.cpp"
 // VnView 平台无关注入契约的单测同样并入本翻译单元
