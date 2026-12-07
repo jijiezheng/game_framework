@@ -70,7 +70,7 @@ build.bat
 cmake --build tests/build -j 4 && ./tests/build/core_tests.exe
 ```
 
-当前基线：host **220/220** 通过；Switch 默认构建 EXIT=0；`romfs/` 只有 `.gitkeep`。样例包打包验证用 `make clean && make ROMFS=examples/sample_gamepack`，验证完 `make clean && make` 恢复。
+当前基线：host **542/542** 通过；Switch 默认构建 EXIT=0；`romfs/` 只有 `.gitkeep`。样例包打包验证用 `make clean && make ROMFS=examples/sample_gamepack`，验证完 `make clean && make` 恢复。
 
 > 剧本/资源变更后必须 `make clean && make`——增量 make 检测不到 romfs 内容变化，会继续打包旧数据。
 

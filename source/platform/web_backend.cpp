@@ -237,6 +237,12 @@ bool WebBackend::running() {
 }
 
 platform::InputMask WebBackend::pollInput() {
+#if defined(__EMSCRIPTEN__)
+    // Asyncify 让出点放在所有帧入口：启动/标题外壳循环只调用 pollInput，
+    // 不调用 present()，若只在 present 让出会阻塞浏览器事件派发。
+    // 每帧仅此一处 sleep（游戏循环同时调用 pollInput 与 present）。
+    emscripten_sleep(1);
+#endif
     if (mImpl == nullptr || mImpl->input_queue == nullptr) {
         return platform::kInputNone;
     }
@@ -257,10 +263,7 @@ void WebBackend::present() {
     if (mImpl != nullptr && mImpl->renderer != nullptr) {
         SDL_RenderPresent(mImpl->renderer);
     }
-#if defined(__EMSCRIPTEN__)
-    // Asyncify 让出控制权，浏览器才能处理 DOM 事件并驱动 JS 输入队列。
-    emscripten_sleep(1);
-#endif
+    // 渲染专用：Asyncify 让出点已移到 pollInput()，避免同一帧 sleep 两次。
 }
 
 void *WebBackend::rendererHandle() {

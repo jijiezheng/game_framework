@@ -51,10 +51,19 @@ Status ReadStore(const std::string &path, json &out) {
         raw.resize(mirrored_size);
         const json mirrored = json::parse(raw, nullptr, false);
         if (mirrored.is_discarded() || !mirrored.is_object()) {
-            return kStorageError;
+            // 脏镜像无法自愈：尽力清除后继续走虚拟 FS，让 Save 以空存储重建镜像。
+            EM_ASM_INT({
+                try {
+                    localStorage.removeItem(UTF8ToString($0));
+                } catch (e) {
+                    /* 清除失败也要继续读取虚拟 FS，避免存档永久锁死 */
+                }
+                return 0;
+            }, store_key.c_str());
+        } else {
+            out = mirrored;
+            return Status::Ok;
         }
-        out = mirrored;
-        return Status::Ok;
     }
 #endif
     // ifstream 打不开时无法区分“不存在”与“存在但不可读”，先用 stat 判定存在性：
