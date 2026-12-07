@@ -210,6 +210,67 @@ void ReadSystemMenu(const json *value, SystemMenuManifest &out) {
     out = parsed;
 }
 
+// storyline 可选对象：非对象整体按缺省处理；nodes/links 非数组时忽略；
+// 节点须含字符串 id 与数值 x/y/w/h，label 可选；连线须含字符串 from/to。
+// 非法条目静默跳过，不改 present，不触发 Fatal；未知字段忽略，合法条目保序。
+void ReadStoryline(const json *value, StorylineManifest &out) {
+    if (value == nullptr || !value->is_object()) {
+        return;
+    }
+    StorylineManifest parsed;
+    parsed.present = true;
+    ReadOptionalString(*value, "title", parsed.title);
+
+    const json *nodes = FindMember(*value, "nodes");
+    if (nodes != nullptr && nodes->is_array()) {
+        for (json::const_iterator it = nodes->begin(); it != nodes->end(); ++it) {
+            if (!it->is_object()) {
+                continue;
+            }
+            const json *id = FindMember(*it, "id");
+            const json *x = FindMember(*it, "x");
+            const json *y = FindMember(*it, "y");
+            const json *w = FindMember(*it, "w");
+            const json *h = FindMember(*it, "h");
+            if (id == nullptr || !id->is_string() ||
+                x == nullptr || !x->is_number() ||
+                y == nullptr || !y->is_number() ||
+                w == nullptr || !w->is_number() ||
+                h == nullptr || !h->is_number()) {
+                continue;
+            }
+            StorylineNode node;
+            node.id = id->get<std::string>();
+            ReadOptionalString(*it, "label", node.label);
+            node.x = x->get<double>();
+            node.y = y->get<double>();
+            node.w = w->get<double>();
+            node.h = h->get<double>();
+            parsed.nodes.push_back(node);
+        }
+    }
+
+    const json *links = FindMember(*value, "links");
+    if (links != nullptr && links->is_array()) {
+        for (json::const_iterator it = links->begin(); it != links->end(); ++it) {
+            if (!it->is_object()) {
+                continue;
+            }
+            const json *from = FindMember(*it, "from");
+            const json *to = FindMember(*it, "to");
+            if (from == nullptr || to == nullptr ||
+                !from->is_string() || !to->is_string()) {
+                continue;
+            }
+            StorylineLink link;
+            link.from = from->get<std::string>();
+            link.to = to->get<std::string>();
+            parsed.links.push_back(link);
+        }
+    }
+    out = parsed;
+}
+
 ManifestStatus Fail(ManifestStatus status, const char *message, std::string &error) {
     error = message;
     return status;
@@ -243,6 +304,7 @@ ManifestStatus LoadManifest(const std::string &raw, Manifest &out, std::string &
     parsed.entry = entry->get<std::string>();
     ReadOptionalString(doc, "font", parsed.font);
     ReadSystemMenu(FindMember(doc, "system_menu"), parsed.system_menu);
+    ReadStoryline(FindMember(doc, "storyline"), parsed.storyline);
     parsed.font_size =
         ClampInteger(FindMember(doc, "font_size"), 12, 72, parsed.font_size);
     ReadOptionalString(doc, "bg_dir", parsed.bg_dir);

@@ -68,6 +68,27 @@ struct SystemMenuManifest {
     std::vector<SystemMenuItem> items;
 };
 
+// 故事线图节点：id 对应 graph 节点；坐标为 0..1 归一化矩形，由布局层转像素。
+struct StorylineNode {
+    std::string id;
+    std::string label;
+    double x = 0.0, y = 0.0, w = 0.0, h = 0.0;
+};
+
+// 故事线图连线：声明顺序即绘制顺序，端点 id 由布局层映射到节点。
+struct StorylineLink {
+    std::string from;
+    std::string to;
+};
+
+// 可选 manifest 对象；absent/非对象输入保持 present=false，非法条目静默跳过。
+struct StorylineManifest {
+    bool present = false;
+    std::string title;
+    std::vector<StorylineNode> nodes;
+    std::vector<StorylineLink> links;
+};
+
 struct Manifest {
     int format_version = 0;
     std::string title;
@@ -82,6 +103,7 @@ struct Manifest {
     std::vector<CreditLine> credits;
     DialogueBoxManifest dialogue_box;
     SystemMenuManifest system_menu;
+    StorylineManifest storyline;
 };
 
 // 解析 manifest 文本；失败时 error 写入原因，out 保持不变

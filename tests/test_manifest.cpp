@@ -216,3 +216,157 @@ TEST(manifest_boot_ignores_non_string) {
     CHECK(LoadManifest(raw, manifest, error) == ManifestStatus::Ok);
     CHECK(manifest.boot == "menu");
 }
+
+TEST(manifest_storyline_absent_yields_defaults) {
+    Manifest m; std::string err;
+    CHECK(LoadManifest(kRequiredFields, m, err) == ManifestStatus::Ok);
+    CHECK(!m.storyline.present);
+    CHECK(m.storyline.title.empty());
+    CHECK(m.storyline.nodes.empty());
+    CHECK(m.storyline.links.empty());
+
+    const std::string non_object = R"({"format_version":1,"title":"T","entry":"e","storyline":42})";
+    CHECK(LoadManifest(non_object, m, err) == ManifestStatus::Ok);
+    CHECK(!m.storyline.present);
+    const std::string null_value = R"({"format_version":1,"title":"T","entry":"e","storyline":null})";
+    CHECK(LoadManifest(null_value, m, err) == ManifestStatus::Ok);
+    CHECK(!m.storyline.present);
+}
+
+TEST(manifest_storyline_parses_full_object) {
+    const std::string raw = R"json({
+  "format_version": 1,
+  "title": "fixture",
+  "entry": "script/story.graph.json",
+  "storyline": {
+    "title": "故事线",
+    "nodes": [
+      {"id":"_START","label":"序章","x":0.125,"y":0.25,"w":0.5,"h":0.75},
+      {"id":"STITLE","label":"分歧点","x":0.0625,"y":0.375,"w":0.25,"h":0.5}
+    ],
+    "links": [
+      {"from":"_START","to":"STITLE"},
+      {"from":"STITLE","to":"_START"}
+    ]
+  }
+})json";
+    Manifest m; std::string err;
+    CHECK(LoadManifest(raw, m, err) == ManifestStatus::Ok);
+    CHECK(m.storyline.present);
+    CHECK(m.storyline.title == "故事线");
+    CHECK(m.storyline.nodes.size() == 2);
+    if (m.storyline.nodes.size() == 2) {
+        CHECK(m.storyline.nodes[0].id == "_START");
+        CHECK(m.storyline.nodes[0].label == "序章");
+        CHECK(m.storyline.nodes[0].x == 0.125);
+        CHECK(m.storyline.nodes[0].y == 0.25);
+        CHECK(m.storyline.nodes[0].w == 0.5);
+        CHECK(m.storyline.nodes[0].h == 0.75);
+        CHECK(m.storyline.nodes[1].id == "STITLE");
+        CHECK(m.storyline.nodes[1].label == "分歧点");
+        CHECK(m.storyline.nodes[1].x == 0.0625);
+        CHECK(m.storyline.nodes[1].y == 0.375);
+        CHECK(m.storyline.nodes[1].w == 0.25);
+        CHECK(m.storyline.nodes[1].h == 0.5);
+    }
+    CHECK(m.storyline.links.size() == 2);
+    if (m.storyline.links.size() == 2) {
+        CHECK(m.storyline.links[0].from == "_START");
+        CHECK(m.storyline.links[0].to == "STITLE");
+        CHECK(m.storyline.links[1].from == "STITLE");
+        CHECK(m.storyline.links[1].to == "_START");
+    }
+}
+
+TEST(manifest_storyline_skips_malformed_nodes) {
+    const std::string raw = R"json({
+  "format_version": 1,
+  "title": "fixture",
+  "entry": "script/story.graph.json",
+  "storyline": {
+    "nodes": [
+      42,
+      {"label":"no-id","x":0.1,"y":0.2,"w":0.3,"h":0.4},
+      {"id":"bad-x","label":"bad","x":"0.1","y":0.2,"w":0.3,"h":0.4},
+      {"id":"ok","label":"good","x":0.125,"y":0.25,"w":0.5,"h":0.75},
+      {"id":"no-label","x":0.0625,"y":0.375,"w":0.25,"h":0.5}
+    ]
+  }
+})json";
+    Manifest m; std::string err;
+    CHECK(LoadManifest(raw, m, err) == ManifestStatus::Ok);
+    CHECK(m.storyline.present);
+    CHECK(m.storyline.nodes.size() == 2);
+    if (m.storyline.nodes.size() == 2) {
+        CHECK(m.storyline.nodes[0].id == "ok");
+        CHECK(m.storyline.nodes[0].label == "good");
+        CHECK(m.storyline.nodes[0].x == 0.125);
+        CHECK(m.storyline.nodes[1].id == "no-label");
+        CHECK(m.storyline.nodes[1].label.empty());
+    }
+}
+
+TEST(manifest_storyline_skips_malformed_links) {
+    const std::string raw = R"json({
+  "format_version": 1,
+  "title": "fixture",
+  "entry": "script/story.graph.json",
+  "storyline": {
+    "links": [
+      {"from":"a"},
+      {"from":7,"to":"b"},
+      {"to":"c"},
+      {"from":"a","to":"b"}
+    ]
+  }
+})json";
+    Manifest m; std::string err;
+    CHECK(LoadManifest(raw, m, err) == ManifestStatus::Ok);
+    CHECK(m.storyline.present);
+    CHECK(m.storyline.links.size() == 1);
+    if (m.storyline.links.size() == 1) {
+        CHECK(m.storyline.links[0].from == "a");
+        CHECK(m.storyline.links[0].to == "b");
+    }
+}
+
+TEST(manifest_storyline_invalid_title_yields_empty) {
+    const std::string empty = R"({"format_version":1,"title":"T","entry":"e","storyline":{"title":""}})";
+    const std::string non_string = R"({"format_version":1,"title":"T","entry":"e","storyline":{"title":9}})";
+    Manifest m; std::string err;
+    CHECK(LoadManifest(empty, m, err) == ManifestStatus::Ok);
+    CHECK(m.storyline.present);
+    CHECK(m.storyline.title.empty());
+    CHECK(LoadManifest(non_string, m, err) == ManifestStatus::Ok);
+    CHECK(m.storyline.present);
+    CHECK(m.storyline.title.empty());
+}
+
+TEST(manifest_storyline_ignores_unknown_fields) {
+    const std::string raw = R"json({
+  "format_version": 1,
+  "title": "fixture",
+  "entry": "script/story.graph.json",
+  "future_field": 123,
+  "storyline": {
+    "title": "故事线",
+    "nodes": [],
+    "links": [],
+    "future_inner": {"x": 1}
+  }
+})json";
+    Manifest m; std::string err;
+    CHECK(LoadManifest(raw, m, err) == ManifestStatus::Ok);
+    CHECK(m.storyline.present);
+    CHECK(m.storyline.title == "故事线");
+}
+
+TEST(manifest_storyline_empty_arrays_yield_present_empty) {
+    const std::string raw = R"({"format_version":1,"title":"T","entry":"e","storyline":{"title":"S","nodes":[],"links":[]}})";
+    Manifest m; std::string err;
+    CHECK(LoadManifest(raw, m, err) == ManifestStatus::Ok);
+    CHECK(m.storyline.present);
+    CHECK(m.storyline.title == "S");
+    CHECK(m.storyline.nodes.empty());
+    CHECK(m.storyline.links.empty());
+}
