@@ -95,6 +95,8 @@ cd web && npm install && npm run smoke
 # 或仓库根：node tests/web_smoke.mjs
 ```
 
+烟测脚本用 `createRequire(new URL('../web/package.json', import.meta.url))` 从 `web/` 解析 playwright，所以只需在 `web/` 安装一次，上述两条命令等价。
+
 完整步骤与前置条件见 `docs/web-verification-checklist.md`。**已知限制**：首版不支持鼠标直接点选项（用方向键 + 确认键操作）；emcc/WASM 产物与 playwright 均尚未安装，上述构建和烟测从未实际执行，当前 `tools/check_web_build.sh` 预期失败。
 
 ---

@@ -218,6 +218,8 @@
         button.addEventListener('click', function () {
           if (!started) return;
           pushKey(button.getAttribute('data-code'));
+          // avoid Enter/Space activating the focused button a second time
+          button.blur();
         });
       });
 

@@ -1,9 +1,14 @@
 // Browser smoke test for the Emscripten Web build.
 // Prerequisites: `bash build_web.sh`, an HTTP server on 127.0.0.1:8000 serving `web/`,
-// and `playwright` installed in `web/` (or globally resolvable from this script).
+// and `playwright` installed in `web/` (`cd web && npm install`).
 // Run: `node tests/web_smoke.mjs` (from the repository root).
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { createRequire } from 'node:module';
+
+// playwright is a devDependency of web/package.json. Resolve it from there:
+// this file lives in tests/, so plain ESM import would not see web/node_modules.
+const requireFromWeb = createRequire(new URL('../web/package.json', import.meta.url));
+const { chromium } = requireFromWeb('playwright');
 
 const PAGE_URL = 'http://127.0.0.1:8000/index.html';
 const NO_FONT_URL =
@@ -187,7 +192,7 @@ async function run() {
     );
     const persisted = await page.evaluate((key) => localStorage.getItem(key), STORE_KEY);
     assert.ok(persisted, 'step 7: saved slot disappeared after reload');
-    const diagnostics = await page.locator('#diagnostics').innerText();
+    const diagnostics = await page.locator('#diagnostics').inputValue();
     assert.doesNotMatch(diagnostics, /FATAL|NO_FONT/, 'step 7: fatal diagnostics after load');
     // All game text lives in the canvas; the exact glyphs "已保存" are verified by
     // the manual checklist. Here the load-page state is asserted via canvas digest
@@ -204,7 +209,7 @@ async function run() {
       await noFontStart.click({ timeout: 10000 });
     }
     await sleep(FRAME_MS);
-    const noFontText = await noFontPage.locator('#diagnostics').innerText();
+    const noFontText = await noFontPage.locator('#diagnostics').inputValue();
     assert.match(noFontText, /NO_FONT|FATAL/, 'step 8: missing-font diagnostics not visible');
     const noFontCanvas = await canvasSnapshot(noFontPage);
     assert.equal(noFontCanvas.uniform, false, 'step 8: missing-font canvas is black/solid');
