@@ -87,6 +87,9 @@ public:
         mSystemActionContext = context;
     }
 
+    // T3 宿主接线占位：本轮只让 main.cpp 可编译，T4 将替换为真正的已读节点注入。
+    void setReadNodes(const std::set<std::string> &nodes) { (void)nodes; }
+
     // 系统菜单：manifest 只提供标题与条目，状态保留在 VnView 内部。
     void setSystemMenu(const SystemMenuManifest &manifest);
     void setMenuSettings(int text_speed, int bgm_volume, int se_volume,

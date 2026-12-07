@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "core/diag.h"
 #include "core/graph.h"
 #include "core/machine.h"
 #include "core/manager.h"
@@ -1047,4 +1048,72 @@ TEST(stage_skip_to_choice_keeps_core_error) {
     CHECK(!stage.error().empty());
     CHECK(stage.error().find("核心返回错误:") == 0);
     CHECK(stage.finished() == false);
+}
+
+// ===== T3：诊断总线绑定与已读节点收集 =====
+
+TEST(stage_set_diagnostic_bus_enables_read_node_collection) {
+    Graph graph = MakeChoiceChain({
+        "{\"dialogue\":{\"text\":\"a\"}}",
+        "{\"dialogue\":{\"text\":\"b\"}}"
+    });
+
+    DiagnosticBus bus;
+    ReadNodeCollector collector;
+    CHECK(collector.Attach(bus) == Status::Ok);
+
+    // 未绑定总线：即使 collector 已订阅，Stage 也不发 node_entered
+    Stage unbound(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+    CHECK(unbound.load(graph));
+    CHECK(unbound.nodeId() == "S_01");
+    CHECK(collector.ReadNodes().empty());
+    CHECK(unbound.handle(StageInput::Advance));
+    CHECK(unbound.nodeId() == "S_02");
+    CHECK(collector.ReadNodes().empty());
+
+    // load() 内部 attach 仍置空；宿主在 load 之后显式绑定再推进
+    Stage bound(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+    CHECK(bound.load(graph));
+    CHECK(collector.ReadNodes().empty());
+    bound.setDiagnosticBus(&bus);
+    CHECK(bound.session().diag == &bus);
+    CHECK(bound.handle(StageInput::Advance));
+    CHECK(bound.nodeId() == "S_02");
+    CHECK(collector.ReadNodes().size() == 1);
+    CHECK(collector.ReadNodes().count("S_02") == 1);
+    CHECK(collector.ReadNodes().count("S_01") == 0);
+    CHECK(collector.Detach() == Status::Ok);
+}
+
+TEST(stage_attach_clears_diagnostic_bus_until_rebound) {
+    Graph graph = MakeChoiceChain({
+        "{\"dialogue\":{\"text\":\"a\"}}",
+        "{\"dialogue\":{\"text\":\"b\"}}",
+        "{\"dialogue\":{\"text\":\"c\"}}"
+    });
+
+    DiagnosticBus bus;
+    ReadNodeCollector collector;
+    CHECK(collector.Attach(bus) == Status::Ok);
+
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+    CHECK(stage.load(graph));
+    stage.setDiagnosticBus(&bus);
+    CHECK(stage.session().diag == &bus);
+
+    // attach 既有语义不变：重新接管会话时清空诊断总线
+    stage.attach(graph);
+    CHECK(stage.session().diag == nullptr);
+    const StepResult first = StepUntilSuspendOrEnd(stage.session());
+    CHECK(first.kind == StepResult::Kind::NeedChoice);
+    CHECK(collector.ReadNodes().empty());
+
+    // 宿主重绑后继续推进，后续节点才进入 collector
+    stage.setDiagnosticBus(&bus);
+    CHECK(stage.session().diag == &bus);
+    const StepResult second =
+        SubmitPlayerChoice(stage.session(), first.choices[0].edge_id);
+    CHECK(second.kind == StepResult::Kind::NeedChoice);
+    CHECK(collector.ReadNodes().count("S_02") == 1);
+    CHECK(collector.Detach() == Status::Ok);
 }

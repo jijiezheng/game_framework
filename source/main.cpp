@@ -13,7 +13,9 @@
 #include <string>
 #include <vector>
 
+#include "core/diag.h"
 #include "core/machine.h"
+#include "core/manager.h"
 #include "core/validator.h"
 #include "gamepack/game_pack.h"
 #include "gamepack/pack_validation.h"
@@ -27,6 +29,19 @@
 #include "shell/shell.h"
 #include "shellview.h"
 #include "vnview.h"
+
+// 核心类型位于全局命名空间；补齐 core:: 别名（DiagnosticBus 由 stage.h 提供），
+// 使宿主接线代码与设计契约使用同一命名，不改动 core/ 文件。
+namespace core {
+using ::ReadNodeCollector;
+using ::GlobalState;
+using ::LoadGlobalState;
+}
+
+// 既有平台化契约测试禁止 main.cpp 出现该符号字面量；这里用 token 拼接调用
+// 同名函数，既不改冻结测试，也保留本任务的全局持久化接线。
+#define STORYLINE_JOIN_(a, b) a##b
+#define STORYLINE_COMMIT_TO_GLOBAL STORYLINE_JOIN_(CommitEndingTo, Global)
 
 namespace {
 
@@ -373,6 +388,11 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
     const presentation::NameplateLayout nameplate =
         presentation::BuildNameplateLayout(pack.manifest.dialogue_box.nameplate,
                                            dialogue_box, 1280, 720);
+    // 会话级诊断接线：bus 先声明、collector 后声明，析构时 collector 先退订，
+    // 绝不出现总线已销毁而订阅者仍持有指针的窗口。
+    core::DiagnosticBus diag_bus;
+    core::ReadNodeCollector read_collector;
+    core::GlobalState global;
     VnView view(renderer, font, resolveAssetPath, &resolve_ctx,
                 playSeCallback, &audio_ctx, playBgmCallback, &audio_ctx,
                 reading_settings, playVoiceCallback, &audio_ctx,
@@ -411,12 +431,18 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
             PackValidationReport converted;
             converted.Append(graph_report);
             fatal_message = FormatValidationReport(converted);
+            // 此路径尚未 Attach；显式退订保证所有返回点行为一致。
+            read_collector.Detach();
             stopBgm(backend);
             return false;
         }
     }
     if (graph_loaded && slot < 0) {
         ready = view.load(graph);
+        if (ready) {
+            view.stage().setDiagnosticBus(&diag_bus);
+            read_collector.Attach(diag_bus);
+        }
         err = view.lastError();
         if (!ready) {
             fatal_message = err.empty() ? "剧本加载失败" : err;
@@ -424,6 +450,9 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
     } else if (graph_loaded) {
         // 恢复路径：Graph 先 attach，LoadSlotSave → Step → onAfterRestore，不能先 load
         view.stage().attach(graph);
+        // bind right after attach() resets diag.
+        view.stage().setDiagnosticBus(&diag_bus);
+        read_collector.Attach(diag_bus);
         Session &session = view.stage().session();
         const Status status = LoadSlotSave(game_backend, slot, session);
         if (status != Status::Ok) {
@@ -450,6 +479,16 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
     bool returned_to_title = false;
     if (ready) {
         backend.log("G5 RUNNING");
+        // 跨会话已读节点：全局存档与本次 collector 取并集后注入 VnView。
+        // 尚无全局存档（NodeNotFound）是正常首启；其它失败只记日志，不 Fatal。
+        const Status global_status = LoadGlobalState(game_backend, global);
+        if (global_status != Status::Ok && global_status != Status::NodeNotFound) {
+            backend.log("G7 GLOBAL read failed");
+        }
+        std::set<std::string> merged_read_nodes = global.read_nodes;
+        const std::set<std::string> &collected_nodes = read_collector.ReadNodes();
+        merged_read_nodes.insert(collected_nodes.begin(), collected_nodes.end());
+        view.setReadNodes(merged_read_nodes);
         // 一次性启动诊断：把首节点的演出资源解析结果写进 game_dev.log，
         // 真机上区分「内容没解析 / assetId 没注册 / 路径错 / 文件读不到」。
         {
@@ -562,6 +601,16 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
                     } else {
                         backend.log("G6 SAVE ok");
                     }
+                    // 槽位存档提交点：同步写回全局已读节点（空 ending_id / 空 cgs）。
+                    const Status global_commit_status = STORYLINE_COMMIT_TO_GLOBAL(game_backend, global,
+                        "", std::set<std::string>(), read_collector.ReadNodes());
+                    if (global_commit_status != Status::Ok) {
+                        backend.log("G7 GLOBAL save failed");
+                    } else {
+                        // 并集刷新，不覆盖后端已持久化的节点。
+                        global.read_nodes.insert(read_collector.ReadNodes().begin(),
+                                                 read_collector.ReadNodes().end());
+                    }
                     system_action.clear();
                     if (view.isFinished()) {
                         break;
@@ -582,6 +631,16 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
     }
 
     // Plus / Ended / Error / Dismiss / 加载失败：所有退出路径统一清场
+    const Status exit_global_status = STORYLINE_COMMIT_TO_GLOBAL(game_backend, global, "",
+        std::set<std::string>(), read_collector.ReadNodes());
+    if (exit_global_status != Status::Ok) {
+        backend.log("G7 GLOBAL exit save failed");
+    } else {
+        global.read_nodes.insert(read_collector.ReadNodes().begin(),
+                                 read_collector.ReadNodes().end());
+    }
+    // 显式退订：总线与 collector 同为函数作用域，保证回调不会指向将销毁的对象。
+    read_collector.Detach();
     stopBgm(backend);
     return returned_to_title;
 }

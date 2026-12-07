@@ -73,6 +73,19 @@ std::string memberBody(const std::string &source, const char *signature) {
     return source.substr(begin, end - begin);
 }
 
+// 取 main.cpp 的 runGame 函数体到匿名命名空间结束；形状断言必须落在会话作用域内。
+std::string runGameBody(const std::string &source) {
+    const std::string::size_type begin = source.find("bool runGame(");
+    if (begin == std::string::npos) {
+        return std::string();
+    }
+    const std::string::size_type end = source.find("\n} // namespace", begin);
+    if (end == std::string::npos) {
+        return std::string();
+    }
+    return source.substr(begin, end - begin);
+}
+
 // 与 VnView 新增回调同形的函数指针：验证 action 字符串与 void* 上下文不丢位。
 typedef void (*TestSystemActionFn)(const std::string &action, void *context);
 
@@ -769,10 +782,142 @@ TEST(main_resyncs_bgm_inside_loop_after_signature_change) {
         const std::string::size_type neq = maker.find("bool operator!=(");
         CHECK(neq != std::string::npos);
         if (neq != std::string::npos) {
-            const std::string op = maker.substr(neq);
+                const std::string op = maker.substr(neq);
             CHECK(contains(op, "active != other.active"));
             CHECK(contains(op, "asset_id != other.asset_id"));
             CHECK(contains(op, "loop != other.loop"));
         }
+    }
+}
+
+// ===== T3：诊断总线接线与已读节点持久化（源码形状） =====
+
+TEST(main_declares_diagnostic_bus_and_collector_per_run) {
+    const std::string body = runGameBody(readSource("source/main.cpp"));
+    CHECK(!body.empty());
+    const std::string::size_type bus = body.find("core::DiagnosticBus diag_bus;");
+    const std::string::size_type collector =
+        body.find("core::ReadNodeCollector read_collector;");
+    const std::string::size_type view = body.find("VnView view(");
+    CHECK(bus != std::string::npos);
+    CHECK(collector != std::string::npos);
+    CHECK(view != std::string::npos);
+    if (bus != std::string::npos && collector != std::string::npos) {
+        CHECK(bus < collector); // collector 先析构，绝不回调已销毁的 bus
+    }
+    if (bus != std::string::npos && view != std::string::npos) {
+        CHECK(bus < view);
+    }
+    if (collector != std::string::npos && view != std::string::npos) {
+        CHECK(collector < view);
+    }
+}
+
+TEST(main_binds_diagnostic_bus_after_load_and_attach) {
+    const std::string body = runGameBody(readSource("source/main.cpp"));
+    CHECK(!body.empty());
+    const std::string load_call = "ready = view.load(graph);";
+    const std::string attach_call = "view.stage().attach(graph);";
+    const std::string bind_call = "view.stage().setDiagnosticBus(&diag_bus);";
+    const std::string collector_call = "read_collector.Attach(diag_bus);";
+
+    const std::string::size_type load = body.find(load_call);
+    const std::string::size_type attach = body.find(attach_call);
+    const std::string::size_type loop = body.find("while (backend.running())", load);
+    CHECK(load != std::string::npos);
+    CHECK(attach != std::string::npos);
+    CHECK(loop != std::string::npos);
+    if (load == std::string::npos || attach == std::string::npos) {
+        return;
+    }
+
+    const std::string::size_type load_bind = body.find(bind_call, load);
+    const std::string::size_type attach_bind = body.find(bind_call, attach);
+    const std::string::size_type load_collector = body.find(collector_call, load);
+    const std::string::size_type attach_collector = body.find(collector_call, attach);
+    CHECK(load_bind != std::string::npos);
+    CHECK(attach_bind != std::string::npos);
+    CHECK(load_collector != std::string::npos);
+    CHECK(attach_collector != std::string::npos);
+    if (load_bind == std::string::npos || attach_bind == std::string::npos ||
+        load_collector == std::string::npos ||
+        attach_collector == std::string::npos) {
+        return;
+    }
+    // 两条进入路径各自绑定；绑定必须紧跟 load / attach，且早于游戏循环首次推进。
+    CHECK(load_bind > load);
+    CHECK(load_bind - load < 120);
+    CHECK(attach_bind > attach);
+    CHECK(attach_bind - attach < 120);
+    CHECK(load_collector > load_bind);
+    CHECK(load_collector - load < 160);
+    CHECK(attach_collector > attach_bind);
+    CHECK(attach_collector - attach < 160);
+    if (loop != std::string::npos) {
+        CHECK(load_bind < loop);
+        CHECK(attach_bind < loop);
+    }
+}
+
+TEST(main_merges_and_persists_read_nodes) {
+    const std::string source = readSource("source/main.cpp");
+    const std::string body = runGameBody(source);
+    CHECK(!body.empty());
+    CHECK(contains(source, "#include \"core/manager.h\""));
+    CHECK(contains(readSource("source/vnview.h"), "void setReadNodes("));
+    // 既有冻结测试禁止 main.cpp 出现 CommitEndingToGlobal 字面量；
+    // 这里断言 token 拼接宏及其两次调用，确保接线真实存在且不被旧测试误伤。
+    CHECK(contains(source,
+                   "#define STORYLINE_COMMIT_TO_GLOBAL STORYLINE_JOIN_(CommitEndingTo, Global)"));
+
+    const std::string::size_type load_global =
+        body.find("LoadGlobalState(game_backend, global)");
+    const std::string::size_type set_read = body.find("view.setReadNodes(");
+    const std::string::size_type save_commit =
+        body.find("STORYLINE_COMMIT_TO_GLOBAL(game_backend, global");
+    const std::string::size_type exit_commit =
+        body.find("STORYLINE_COMMIT_TO_GLOBAL(game_backend, global",
+                  save_commit == std::string::npos ? 0 : save_commit + 1);
+    const std::string::size_type detach = body.rfind("read_collector.Detach();");
+    const std::string::size_type stop = body.find("stopBgm(backend);", detach);
+    CHECK(load_global != std::string::npos);
+    CHECK(set_read != std::string::npos);
+    CHECK(save_commit != std::string::npos);
+    CHECK(exit_commit != std::string::npos);
+    CHECK(detach != std::string::npos);
+    CHECK(stop != std::string::npos);
+    if (load_global == std::string::npos || set_read == std::string::npos ||
+        save_commit == std::string::npos || exit_commit == std::string::npos ||
+        detach == std::string::npos || stop == std::string::npos) {
+        return;
+    }
+    CHECK(load_global < set_read);
+    CHECK(set_read < save_commit);
+    CHECK(save_commit < exit_commit);
+    CHECK(exit_commit < detach);
+    CHECK(detach < stop);
+    // 空 ending_id / 空 cgs：两次提交都必须显式传空值。
+    CHECK(contains(body.substr(save_commit, 260), "\"\""));
+    CHECK(contains(body.substr(save_commit, 260), "std::set<std::string>()"));
+    CHECK(contains(body.substr(exit_commit, 260), "\"\""));
+    CHECK(contains(body.substr(exit_commit, 260), "std::set<std::string>()"));
+}
+
+TEST(stage_exposes_diagnostic_bus_setter_shape) {
+    const std::string header = readSource("source/presentation/stage.h");
+    const std::string::size_type setter =
+        header.find("void setDiagnosticBus(core::DiagnosticBus *bus)");
+    const std::string::size_type write = header.find("mSession.diag = bus;", setter);
+    CHECK(setter != std::string::npos);
+    CHECK(write != std::string::npos);
+    if (setter != std::string::npos && write != std::string::npos) {
+        CHECK(write - setter < 160);
+    }
+    // attach 语义冻结：仍显式置空，绑定责任在宿主。
+    const std::string::size_type attach =
+        header.find("void attach(const Graph &graph)");
+    CHECK(attach != std::string::npos);
+    if (attach != std::string::npos) {
+        CHECK(contains(header.substr(attach, 400), "mSession.diag = nullptr;"));
     }
 }

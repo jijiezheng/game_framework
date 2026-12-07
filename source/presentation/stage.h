@@ -18,6 +18,12 @@
 #include <string>
 #include <vector>
 
+// 核心类型目前位于全局命名空间；这里提供 core:: 别名，使宿主接线与契约命名一致。
+// 不修改 core/ 文件，也不引入任何平台头。
+namespace core {
+using ::DiagnosticBus;
+}
+
 namespace presentation {
 
 enum class StageInput { Advance, SkipToEnd, ChoiceUp, ChoiceDown, Dismiss };
@@ -166,6 +172,9 @@ public:
         mFinished = false;
         mError.clear();
     }
+
+    // 宿主在 attach / load 之后显式绑定诊断总线；attach 的置空语义保持不变。
+    void setDiagnosticBus(core::DiagnosticBus *bus) { mSession.diag = bus; }
 
     bool load(const Graph &graph) {
         attach(graph);
