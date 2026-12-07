@@ -933,3 +933,98 @@ TEST(stage_exposes_diagnostic_bus_setter_shape) {
         CHECK(contains(header.substr(attach, 400), "mSession.diag = nullptr;"));
     }
 }
+
+// ===== T4：故事线入口与只读覆盖层（源码形状） =====
+
+TEST(vnview_storyline_action_precedes_settings_fallthrough) {
+    const std::string body = memberBody(readSource("source/vnview.cpp"),
+        "void VnView::handleMenuInput(platform::InputMask");
+    CHECK(!body.empty());
+    const std::string::size_type storyline = body.find("action == \"menu:storyline\"");
+    CHECK(storyline != std::string::npos);
+    CHECK(contains(body, "enterPage(presentation::MenuPage::Storyline)"));
+    const std::string::size_type trailing = body.find("} else {", storyline);
+    const std::string::size_type settings =
+        body.find("enterPage(presentation::MenuPage::Settings)", storyline);
+    CHECK(trailing != std::string::npos);
+    CHECK(settings != std::string::npos);
+    if (storyline == std::string::npos || trailing == std::string::npos ||
+        settings == std::string::npos) {
+        return;
+    }
+    CHECK(storyline < trailing);
+    CHECK(trailing < settings);
+    const std::string branch = body.substr(storyline, trailing - storyline);
+    CHECK(contains(branch, "presentation::MenuPage::Storyline"));
+    CHECK(!contains(branch, "mSystemAction("));
+}
+
+TEST(vnview_storyline_page_returns_to_main) {
+    const std::string body = memberBody(readSource("source/vnview.cpp"),
+        "void VnView::handleMenuInput(platform::InputMask");
+    CHECK(!body.empty());
+    const std::string::size_type guard =
+        body.find("mMenuPage == presentation::MenuPage::Storyline");
+    CHECK(guard != std::string::npos);
+    const std::string::size_type back =
+        body.find("mMenuPage = presentation::MenuPage::Main", guard);
+    const std::string::size_type cancel =
+        body.find("(down & platform::kInputCancel) != 0", guard);
+    CHECK(back != std::string::npos);
+    CHECK(cancel != std::string::npos);
+    if (guard == std::string::npos || back == std::string::npos ||
+        cancel == std::string::npos) {
+        return;
+    }
+    // 先回主菜单再早退，不能落到通用 cancel 的 closeMenu 路径。
+    CHECK(back < cancel);
+    CHECK(contains(body.substr(back, cancel - back), "return;"));
+}
+
+TEST(vnview_storyline_render_uses_layout_and_read_markers) {
+    const std::string body = memberBody(readSource("source/vnview.cpp"),
+        "void VnView::renderSystemMenu()");
+    CHECK(!body.empty());
+    const std::string::size_type page =
+        body.find("case presentation::MenuPage::Storyline:");
+    CHECK(page != std::string::npos);
+    CHECK(contains(body, "LayoutStoryline("));
+    CHECK(contains(body, "LinkEndpoints("));
+    CHECK(contains(body, "SDL_RenderDrawLine"));
+    CHECK(contains(body, "mStoryline.title"));
+    CHECK(contains(body, "kDefaultStorylineTitle"));
+    CHECK(contains(body, "（未配置故事线）"));
+    CHECK(contains(body, "[已读]"));
+    CHECK(contains(body, "[未读]"));
+    CHECK(contains(body, "SDL_RenderDrawRect"));
+    CHECK(contains(body, "SDL_RenderFillRect"));
+    CHECK(contains(body, "SDL_SetRenderDrawBlendMode(mRen, old_blend)"));
+    CHECK(contains(body, "SDL_SetRenderDrawColor(mRen, old_r, old_g, old_b, old_a)"));
+    const std::string::size_type closed =
+        body.find("case presentation::MenuPage::Closed:", page);
+    CHECK(closed != std::string::npos);
+    if (page != std::string::npos && closed != std::string::npos) {
+        const std::string slice = body.substr(page, closed - page);
+        CHECK(!contains(slice, "mSystemAction("));
+    }
+}
+
+TEST(vnview_set_read_nodes_stores_and_rebuilds) {
+    const std::string header = readSource("source/vnview.h");
+    CHECK(contains(header, "#include \"presentation/storyline.h\""));
+    CHECK(contains(readSource("source/presentation/system_menu.h"),
+                   "enum class MenuPage { Closed, Main, Save, Load, Settings, Storyline };"));
+    CHECK(contains(header, "void setStoryline(const StorylineManifest &manifest)"));
+    CHECK(contains(header, "void setReadNodes(const std::set<std::string> &nodes)"));
+    CHECK(!contains(header, "(void)nodes;"));
+    CHECK(contains(header, "mReadNodes = nodes;"));
+    CHECK(contains(header, "rebuildStorylineLayout();"));
+    CHECK(contains(header, "std::set<std::string> mReadNodes;"));
+    CHECK(contains(header, "StorylineManifest mStoryline;"));
+    CHECK(contains(header, "std::vector<presentation::StorylineNodeBox> mStorylineNodes;"));
+    CHECK(contains(header, "std::vector<std::pair<size_t, size_t> > mStorylineLinks;"));
+    CHECK(contains(header, "void rebuildStorylineLayout();"));
+    const std::string source = readSource("source/vnview.cpp");
+    CHECK(contains(source, "void VnView::setStoryline("));
+    CHECK(contains(source, "void VnView::rebuildStorylineLayout()"));
+}

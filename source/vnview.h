@@ -15,6 +15,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/graph.h"
@@ -26,6 +27,7 @@
 #include "presentation/reading_pace.h"
 #include "presentation/screen_flash.h"
 #include "presentation/stage.h"
+#include "presentation/storyline.h"
 #include "presentation/system_menu.h"
 #include "presentation/typewriter.h"
 
@@ -87,8 +89,13 @@ public:
         mSystemActionContext = context;
     }
 
-    // T3 宿主接线占位：本轮只让 main.cpp 可编译，T4 将替换为真正的已读节点注入。
-    void setReadNodes(const std::set<std::string> &nodes) { (void)nodes; }
+    // 只读故事线：注入包配置与已读节点；两者都立即重建预计算布局。
+    // 节点仅供展示，不提供点击 / 跳转 / system action。
+    void setStoryline(const StorylineManifest &manifest);
+    void setReadNodes(const std::set<std::string> &nodes) {
+        mReadNodes = nodes;
+        rebuildStorylineLayout();
+    }
 
     // 系统菜单：manifest 只提供标题与条目，状态保留在 VnView 内部。
     void setSystemMenu(const SystemMenuManifest &manifest);
@@ -177,6 +184,12 @@ private:
     std::string mMenuTitle;
     SlotStatusFn mSlotStatus;
     void *mSlotStatusContext;
+    // 故事线只读覆盖层：声明式配置 + 宿主已读节点 + 预计算像素布局。
+    StorylineManifest mStoryline;
+    std::set<std::string> mReadNodes;
+    std::vector<presentation::StorylineNodeBox> mStorylineNodes;
+    std::vector<std::pair<size_t, size_t> > mStorylineLinks;
+    void rebuildStorylineLayout();
 
     // 页内 revealed 换算成 Stage/VisiblePrefix 使用的全局 UTF-8 字符序号
     // 平台数据替换后的显示行；与打字机配置、正文绘制共用同一份基线

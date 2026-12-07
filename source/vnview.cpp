@@ -42,6 +42,9 @@ constexpr int kChoiceBottom = 24;
 // 状态栏
 constexpr int kHudY = 26;
 
+// 故事线覆盖层标题回退：manifest 未配置 title 时使用。
+const char *kDefaultStorylineTitle = "故事线";
+
 // 正文与名牌首行共用的文字颜色：名牌不再是独立色块，而是正文的第一行。
 const SDL_Color kBodyColor = {234, 238, 248, 255};
 
@@ -228,6 +231,17 @@ void VnView::handleMenuInput(platform::InputMask down) {
         return; // Closed 路径不改动任何游戏状态
     }
 
+    // 故事线是只读页：A / B 只回主菜单，不关闭覆盖层、不发系统动作。
+    // X 的菜单开合已在上方 menu_pressed 分支处理；方向键在这里无命中语义。
+    if (mMenuPage == presentation::MenuPage::Storyline) {
+        if ((down & (platform::kInputConfirm | platform::kInputCancel)) != 0) {
+            mMenuPage = presentation::MenuPage::Main;
+            mMenuCursor = 0;
+            return;
+        }
+        return;
+    }
+
     if ((down & platform::kInputCancel) != 0) {
         if (mMenuPage == presentation::MenuPage::Main) {
             closeMenu();
@@ -278,6 +292,9 @@ void VnView::handleMenuInput(platform::InputMask down) {
                 mForceRevealAll = true;
                 // closeMenu 内部已清零节奏与 timed，勿重复调用。
                 closeMenu();
+            } else if (action == "menu:storyline") {
+                // 只读覆盖层：必须早于尾部 Settings 兜底，否则会被误开设置页。
+                enterPage(presentation::MenuPage::Storyline);
             } else {
                 enterPage(presentation::MenuPage::Settings);
             }
@@ -301,6 +318,18 @@ void VnView::handleMenuInput(platform::InputMask down) {
     if (mMenuPage == presentation::MenuPage::Settings && left != right) {
         stepSetting(static_cast<int>(mMenuSettingsCursor), left ? -1 : 1);
     }
+}
+
+// 包配置注入：与 setReadNodes 共用同一条预计算路径，渲染时不再解析 manifest。
+void VnView::setStoryline(const StorylineManifest &manifest) {
+    mStoryline = manifest;
+    rebuildStorylineLayout();
+}
+
+// 用纯布局函数把归一化坐标换算成像素框与连线索引；非法输入由纯函数静默过滤。
+void VnView::rebuildStorylineLayout() {
+    presentation::LayoutStoryline(mStoryline, mReadNodes,
+                                  mStorylineNodes, mStorylineLinks);
 }
 
 // 注入后重建基线：不重置打字机进度，仅让后续绘制 / 换页用替换后的行。
@@ -1116,7 +1145,13 @@ void VnView::renderSystemMenu() {
         row_y += row_h;
     };
 
-    drawText(mRen, mFont, mMenuTitle.c_str(), text_x, panel.y + 28, kBodyColor);
+    // 故事线页标题来自包配置（空则用默认）；其余页仍显示系统菜单标题。
+    const char *page_title = mMenuTitle.c_str();
+    if (mMenuPage == presentation::MenuPage::Storyline) {
+        page_title = mStoryline.title.empty() ? kDefaultStorylineTitle
+                                              : mStoryline.title.c_str();
+    }
+    drawText(mRen, mFont, page_title, text_x, panel.y + 28, kBodyColor);
 
     switch (mMenuPage) {
         case presentation::MenuPage::Main:
@@ -1148,6 +1183,85 @@ void VnView::renderSystemMenu() {
                         (mMenuSettings.auto_advance ? "开" : "关"),
                     mMenuSettingsCursor == 3);
             break;
+        case presentation::MenuPage::Storyline: {
+            // 已注入时直接用 set* 预计算的布局；未注入 / 空配置走纯函数兜底。
+            std::vector<presentation::StorylineNodeBox> fresh_nodes;
+            std::vector<std::pair<size_t, size_t> > fresh_links;
+            const bool use_precomputed =
+                mStoryline.present && !mStoryline.nodes.empty();
+            if (!use_precomputed) {
+                presentation::LayoutStoryline(mStoryline, mReadNodes,
+                                              fresh_nodes, fresh_links);
+            }
+            const std::vector<presentation::StorylineNodeBox> &nodes =
+                use_precomputed ? mStorylineNodes : fresh_nodes;
+            const std::vector<std::pair<size_t, size_t> > &links =
+                use_precomputed ? mStorylineLinks : fresh_links;
+            if (nodes.empty()) {
+                drawText(mRen, mFont, "（未配置故事线）", text_x, row_y, kBodyColor);
+                break;
+            }
+
+            // 纯函数输出的是 1280×720 像素坐标；等比压进面板绘图区。
+            const int graph_x = text_x;
+            const int graph_y = panel.y + 88;
+            const int graph_w = panel.w - 80;
+            const int graph_h = panel.h - 120;
+            auto toPanelX = [graph_x, graph_w](int x) {
+                return graph_x + static_cast<int>(
+                    static_cast<long long>(x) * graph_w / kScreenW);
+            };
+            auto toPanelY = [graph_y, graph_h](int y) {
+                return graph_y + static_cast<int>(
+                    static_cast<long long>(y) * graph_h / kScreenH);
+            };
+            auto toPanelW = [graph_w](int w) {
+                const int mapped = static_cast<int>(
+                    static_cast<long long>(w) * graph_w / kScreenW);
+                return mapped < 1 ? 1 : mapped;
+            };
+            auto toPanelH = [graph_h](int h) {
+                const int mapped = static_cast<int>(
+                    static_cast<long long>(h) * graph_h / kScreenH);
+                return mapped < 1 ? 1 : mapped;
+            };
+
+            // 连线先画：暗色细线，节点框随后覆盖端点。
+            SDL_SetRenderDrawColor(mRen, 88, 102, 132, 180);
+            auto drawLink = [this, &nodes, &toPanelX, &toPanelY](size_t from,
+                                                                 size_t to) {
+                if (from >= nodes.size() || to >= nodes.size()) {
+                    return;
+                }
+                int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+                presentation::LinkEndpoints(nodes[from], nodes[to], x1, y1, x2, y2);
+                SDL_RenderDrawLine(mRen, toPanelX(x1), toPanelY(y1),
+                                   toPanelX(x2), toPanelY(y2));
+            };
+            for (size_t i = 0; i < links.size(); ++i) {
+                drawLink(links[i].first, links[i].second);
+            }
+
+            // 已读节点亮边框 + "[已读]"，未读节点暗边框 + "[未读]"：不只靠颜色区分。
+            for (size_t i = 0; i < nodes.size(); ++i) {
+                const presentation::StorylineNodeBox &box = nodes[i];
+                const SDL_Rect rect = {toPanelX(box.x), toPanelY(box.y),
+                                       toPanelW(box.w), toPanelH(box.h)};
+                const SDL_Color fill = box.read ? SDL_Color{58, 66, 96, 230}
+                                                : SDL_Color{28, 32, 48, 220};
+                const SDL_Color border = box.read ? SDL_Color{255, 225, 120, 255}
+                                                  : SDL_Color{96, 108, 136, 210};
+                SDL_SetRenderDrawColor(mRen, fill.r, fill.g, fill.b, fill.a);
+                SDL_RenderFillRect(mRen, &rect);
+                SDL_SetRenderDrawColor(mRen, border.r, border.g, border.b, border.a);
+                SDL_RenderDrawRect(mRen, &rect);
+                const std::string label =
+                    std::string(box.read ? "[已读] " : "[未读] ") + box.label;
+                drawText(mRen, mFont, label.c_str(), rect.x + 6, rect.y + 6,
+                         box.read ? highlight : kBodyColor);
+            }
+            break;
+        }
         case presentation::MenuPage::Closed:
             break; // 上方已早退，这里只为覆盖全部枚举值。
     }

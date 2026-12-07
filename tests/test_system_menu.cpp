@@ -37,12 +37,12 @@ TEST(system_menu_action_whitelist) {
     CHECK(!IsMenuAction("MENU:SAVE"));
 }
 
-TEST(system_menu_default_items_five) {
+TEST(system_menu_default_items_six) {
     CHECK(DefaultMenuTitle() == "系统菜单");
 
     const std::vector<SystemMenuItem> items = DefaultMenuItems();
-    CHECK(items.size() == 5);
-    if (items.size() == 5) {
+    CHECK(items.size() == 6);
+    if (items.size() == 6) {
         CHECK(items[0].label == "存档");
         CHECK(items[0].action == "menu:save");
         CHECK(items[1].label == "读档");
@@ -75,7 +75,7 @@ TEST(system_menu_default_items_five) {
 
 TEST(system_menu_resolve_filters_unknown) {
     SystemMenuManifest absent;
-    CHECK(ResolveMenuItems(absent).size() == 5);
+    CHECK(ResolveMenuItems(absent).size() == 6);
 
     SystemMenuManifest manifest;
     manifest.present = true;
@@ -101,7 +101,7 @@ TEST(system_menu_resolve_filters_unknown) {
     SystemMenuManifest all_unknown;
     all_unknown.present = true;
     all_unknown.items.push_back(SystemMenuItem{"未知", "quit"});
-    CHECK(ResolveMenuItems(all_unknown).size() == 5);
+    CHECK(ResolveMenuItems(all_unknown).size() == 6);
 }
 
 TEST(system_menu_resolve_skip_custom_item_preserved) {
@@ -181,4 +181,63 @@ TEST(system_menu_settings_action_clamps) {
     CHECK(mutation.bgm_volume == 0);
     CHECK(mutation.se_volume == 0);
     CHECK(mutation.auto_value == 0);
+}
+
+TEST(system_menu_storyline_action_in_whitelist) {
+    CHECK(IsMenuAction("menu:storyline"));
+    CHECK(!IsMenuAction("menu:storyline:0"));
+    CHECK(!IsMenuAction("MENU:STORYLINE"));
+    CHECK(!IsMenuAction("menu:Storyline"));
+}
+
+TEST(system_menu_default_items_sixth_is_storyline) {
+    const std::vector<SystemMenuItem> items = DefaultMenuItems();
+    CHECK(items.size() == 6);
+    if (items.size() == 6) {
+        CHECK(items[5].label == "故事线");
+        CHECK(items[5].action == "menu:storyline");
+    }
+}
+
+TEST(system_menu_resolve_storyline_defaults_when_absent_or_all_unknown) {
+    SystemMenuManifest absent;
+    CHECK(ResolveMenuItems(absent).size() == 6);
+
+    SystemMenuManifest all_unknown;
+    all_unknown.present = true;
+    all_unknown.items.push_back(SystemMenuItem{"未知", "menu:quit"});
+    all_unknown.items.push_back(SystemMenuItem{"未知", "storyline"});
+    const std::vector<SystemMenuItem> items = ResolveMenuItems(all_unknown);
+    CHECK(items.size() == 6);
+    if (items.size() == 6) {
+        CHECK(items[5].label == "故事线");
+        CHECK(items[5].action == "menu:storyline");
+    }
+}
+
+TEST(system_menu_resolve_storyline_custom_label_preserved) {
+    SystemMenuManifest manifest;
+    manifest.present = true;
+    manifest.items.push_back(SystemMenuItem{"线路甲", "menu:storyline"});
+    manifest.items.push_back(SystemMenuItem{"未知", "menu:quit"});
+
+    const std::vector<SystemMenuItem> items = ResolveMenuItems(manifest);
+    CHECK(items.size() == 1);
+    if (items.size() == 1) {
+        CHECK(items[0].label == "线路甲");
+        CHECK(items[0].action == "menu:storyline");
+    }
+}
+
+TEST(system_menu_resolve_storyline_empty_label_fallback) {
+    SystemMenuManifest manifest;
+    manifest.present = true;
+    manifest.items.push_back(SystemMenuItem{"", "menu:storyline"});
+
+    const std::vector<SystemMenuItem> items = ResolveMenuItems(manifest);
+    CHECK(items.size() == 1);
+    if (items.size() == 1) {
+        CHECK(items[0].label == "故事线");
+        CHECK(items[0].action == "menu:storyline");
+    }
 }
