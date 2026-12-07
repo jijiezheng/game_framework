@@ -135,6 +135,37 @@ void RecordBgm(const std::string &asset, bool play, int, bool, void *ctx) {
         std::string(play ? "+" : "-") + asset);
 }
 
+// 语音 / 停音记录：静默推进不得触发任何一路。
+// 名字带 Skip 前缀：所有 test .cpp 编入同一 TU，避免与其它文件的同名 helper 冲突。
+struct SkipVoiceRecord {
+    std::vector<std::string> ids;
+    int interrupts = 0;
+};
+
+void RecordSkipVoice(const std::string &asset, bool interrupt_previous, void *ctx) {
+    SkipVoiceRecord *record = static_cast<SkipVoiceRecord *>(ctx);
+    record->ids.push_back(asset);
+    if (interrupt_previous) {
+        ++record->interrupts;
+    }
+}
+
+struct SkipStopRecord {
+    int count = 0;
+};
+
+void RecordSkipStop(void *ctx) {
+    ++static_cast<SkipStopRecord *>(ctx)->count;
+}
+
+// 把 MakeChoiceChain 的前 n-1 条 choice 边改成 auto：
+// 入口链处于 NeedAdvance，末节点仍保留 choice 边作为静默推进的落点。
+void MakeAutoPrefix(Graph &graph) {
+    for (size_t i = 0; i + 1 < graph.edges.size(); ++i) {
+        graph.edges[i].mode = "auto";
+    }
+}
+
 // 恢复场景共用 helper：三节点 choice 链已 load，推进到 S_03 沿途记录检查点，
 // 再回溯到步号 1（S_02），把重新推进的结果放进 fixture.step。
 struct RestoreFixture {
@@ -801,4 +832,211 @@ TEST(stage_attach_then_restore_is_silent) {
     stage.advanceTime(10000);
     CHECK(plays.ids.empty());
     CHECK(bgm.events.empty());
+}
+
+// ===== 静默推进到选择点（skipToChoice） =====
+
+TEST(stage_skip_to_choice_auto_chain_ends) {
+    Graph graph = MakeStageGraph("{\"dialogue\":{\"text\":\"one\"}}");
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+
+    CHECK(stage.load(graph));
+    CHECK(stage.kind() == StepResult::Kind::NeedAdvance);
+    CHECK(stage.nodeId() == "S_01");
+
+    const int steps = stage.skipToChoice(64);
+    CHECK(steps >= 1);
+    CHECK(stage.kind() == StepResult::Kind::Ended);
+    CHECK(stage.nodeId() == "S_END");
+    CHECK(stage.endingId() == "END_FIXTURE");
+    CHECK(stage.error().empty());
+}
+
+TEST(stage_skip_to_choice_stops_at_choice_node) {
+    Graph graph = MakeChoiceChain({
+        "{\"dialogue\":{\"text\":\"FIRST\"}}",
+        "{\"dialogue\":{\"text\":\"SECOND\"}}"
+    });
+    MakeAutoPrefix(graph); // S_01 auto -> S_02；S_02 仍以 choice 边等玩家
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+
+    CHECK(stage.load(graph));
+    CHECK(stage.kind() == StepResult::Kind::NeedAdvance);
+    CHECK(stage.nodeId() == "S_01");
+
+    const int steps = stage.skipToChoice(64);
+    CHECK(steps == 1);
+    CHECK(stage.kind() == StepResult::Kind::NeedChoice);
+    CHECK(stage.nodeId() == "S_02");
+    CHECK(stage.choices().size() == 1);
+    CHECK(stage.displayLines().size() == 1);
+    if (stage.displayLines().size() == 1) {
+        CHECK(stage.displayLines()[0] == "SECOND");
+    }
+    CHECK(stage.pageSize() == 5);
+}
+
+TEST(stage_skip_to_choice_noop_when_already_waiting) {
+    Graph graph = MakeChoiceChain({
+        "{\"dialogue\":{\"text\":\"FIRST\"}}",
+        "{\"dialogue\":{\"text\":\"SECOND\"}}"
+    });
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+
+    CHECK(stage.load(graph));
+    CHECK(stage.kind() == StepResult::Kind::NeedChoice);
+    CHECK(stage.nodeId() == "S_01");
+    CHECK(stage.handle(StageInput::Advance));
+    CHECK(stage.nodeId() == "S_02");
+    CHECK(stage.kind() == StepResult::Kind::NeedChoice);
+
+    const size_t history_before = stage.session().state.history.size();
+    CHECK(stage.skipToChoice(64) == 0);
+    CHECK(stage.nodeId() == "S_02");
+    CHECK(stage.kind() == StepResult::Kind::NeedChoice);
+    CHECK(stage.session().state.history.size() == history_before);
+}
+
+TEST(stage_skip_to_choice_respects_step_cap) {
+    Graph graph = MakeChoiceChain({
+        "{\"dialogue\":{\"text\":\"a\"}}",
+        "{\"dialogue\":{\"text\":\"b\"}}",
+        "{\"dialogue\":{\"text\":\"c\"}}",
+        "{\"dialogue\":{\"text\":\"d\"}}",
+        "{\"dialogue\":{\"text\":\"e\"}}"
+    });
+    MakeAutoPrefix(graph);
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+
+    CHECK(stage.load(graph));
+    CHECK(stage.kind() == StepResult::Kind::NeedAdvance);
+    const size_t history0 = stage.session().state.history.size();
+
+    CHECK(stage.skipToChoice(0) == 0);
+    CHECK(stage.nodeId() == "S_01");
+    CHECK(stage.session().state.history.size() == history0);
+
+    CHECK(stage.skipToChoice(1) == 1);
+    CHECK(stage.nodeId() == "S_02");
+    CHECK(stage.kind() == StepResult::Kind::NeedAdvance);
+    CHECK(stage.session().state.history.size() == history0 + 1);
+
+    CHECK(stage.skipToChoice(1) == 1);
+    CHECK(stage.nodeId() == "S_03");
+    CHECK(stage.session().state.history.size() == history0 + 2);
+
+    // 剩余两步到达 S_05 的 choice 挂起点
+    CHECK(stage.skipToChoice(64) == 2);
+    CHECK(stage.nodeId() == "S_05");
+    CHECK(stage.kind() == StepResult::Kind::NeedChoice);
+}
+
+TEST(stage_skip_to_choice_is_silent) {
+    Graph graph = MakeChoiceChain({
+        "{\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_A\"},"
+        "\"seList\":[{\"assetId\":\"se_A\","
+        "\"trigger\":{\"mode\":\"immediate\"}}]},"
+        "\"dialogue\":{\"text\":\"a\"}}",
+        "{\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_B\"},"
+        "\"voice\":{\"assetId\":\"voice_B\"},"
+        "\"seList\":[{\"assetId\":\"se_B\","
+        "\"trigger\":{\"mode\":\"immediate\"}}]},"
+        "\"dialogue\":{\"text\":\"b\"}}",
+        "{\"audio\":{\"bgm\":{\"policy\":\"play\",\"assetId\":\"bgm_C\"},"
+        "\"voice\":{\"assetId\":\"voice_C\"},"
+        "\"seList\":[{\"assetId\":\"se_C\","
+        "\"trigger\":{\"mode\":\"immediate\"}},"
+        "{\"assetId\":\"se_timer\",\"trigger\":{\"mode\":\"after_ms\","
+        "\"afterMs\":100}}]},"
+        "\"dialogue\":{\"text\":\"c\"}}"
+    });
+    MakeAutoPrefix(graph);
+    PlayRecord plays;
+    BgmRecord bgm;
+    SkipVoiceRecord voices;
+    SkipStopRecord stops;
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, RecordPlay, &plays,
+                RecordBgm, &bgm, RecordSkipVoice, &voices, RecordSkipStop, &stops);
+
+    CHECK(stage.load(graph));
+    // load 自身会播放 S_01 的 SE/BGM；清零后再验证静默推进
+    CHECK(plays.ids.size() == 1);
+    CHECK(plays.ids[0] == "se_A");
+    CHECK(bgm.events.size() == 1);
+    CHECK(bgm.events[0] == "+bgm_A");
+    plays.ids.clear();
+    bgm.events.clear();
+    voices.ids.clear();
+    voices.interrupts = 0;
+    stops.count = 0;
+
+    CHECK(stage.skipToChoice(64) == 2);
+    CHECK(stage.nodeId() == "S_03");
+    CHECK(stage.kind() == StepResult::Kind::NeedChoice);
+    CHECK(plays.ids.empty());
+    CHECK(bgm.events.empty());
+    CHECK(voices.ids.empty());
+    CHECK(voices.interrupts == 0);
+    CHECK(stops.count == 0);
+    // 快照按最终节点累积：跨过的 BGM 声明只更新快照，不逐节点重发
+    CHECK(stage.presentation().bgm_asset_id == "bgm_C");
+    CHECK(stage.presentation().node_id == "S_03");
+
+    // 已跨过节点的 cue 不得在落点 reveal / advanceTime 时补播
+    stage.revealChars(999);
+    stage.advanceTime(10000);
+    CHECK(plays.ids.empty());
+    CHECK(bgm.events.empty());
+    CHECK(voices.ids.empty());
+    CHECK(stops.count == 0);
+}
+
+TEST(stage_skip_to_choice_landing_matches_manual_advance) {
+    const std::vector<std::string> contents = {
+        "{\"scene\":{\"background\":{\"assetId\":\"bg_A\"}},"
+        "\"dialogue\":{\"text\":\"first line\\nsecond line\"}}",
+        "{\"dialogue\":{\"text\":\"middle\"}}",
+        "{\"scene\":{\"background\":{\"assetId\":\"bg_C\"}},"
+        "\"dialogue\":{\"text\":\"landing\"}}"
+    };
+    Graph skip_graph = MakeChoiceChain(contents);
+    Graph manual_graph = MakeChoiceChain(contents);
+    MakeAutoPrefix(skip_graph);
+    MakeAutoPrefix(manual_graph);
+    Stage skipped(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+    Stage manual(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+
+    CHECK(skipped.load(skip_graph));
+    CHECK(manual.load(manual_graph));
+    CHECK(skipped.skipToChoice(64) == 2);
+    CHECK(manual.handle(StageInput::Advance));
+    CHECK(manual.handle(StageInput::Advance));
+
+    CHECK(skipped.kind() == manual.kind());
+    CHECK(skipped.nodeId() == manual.nodeId());
+    CHECK(skipped.nodeId() == "S_03");
+    CHECK(skipped.displayLines() == manual.displayLines());
+    CHECK(skipped.page() == manual.page());
+    CHECK(skipped.pageSize() == manual.pageSize());
+    CHECK(skipped.lineCursor() == manual.lineCursor());
+    CHECK(skipped.presentation().background_asset_id ==
+          manual.presentation().background_asset_id);
+    CHECK(skipped.presentation().node_id == manual.presentation().node_id);
+}
+
+TEST(stage_skip_to_choice_keeps_core_error) {
+    Graph graph = MakeStageGraph("{\"dialogue\":{\"text\":\"a\"}}");
+    Stage stage(StageLayout{100, 14, 5}, FixedMeasure, nullptr, NoPlay, nullptr);
+
+    CHECK(stage.load(graph));
+    CHECK(stage.kind() == StepResult::Kind::NeedAdvance);
+    // 破坏 auto 边目标：SubmitAdvance 消费边后 VisitCurrentNode 找不到 S_END
+    CHECK(graph.nodes.erase("S_END") == 1);
+
+    const int steps = stage.skipToChoice(64);
+    CHECK(steps == 0);
+    CHECK(stage.kind() == StepResult::Kind::Error);
+    CHECK(!stage.error().empty());
+    CHECK(stage.error().find("核心返回错误:") == 0);
+    CHECK(stage.finished() == false);
 }

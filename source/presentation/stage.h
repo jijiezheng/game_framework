@@ -172,6 +172,43 @@ public:
         return applyStep(StepUntilSuspendOrEnd(mSession));
     }
 
+    // 静默推进到下一个 NeedChoice / Ended / Error，返回实际推进节点数。
+    // 与 applyStep 更新同一批表现层状态，但不触发 SE / 语音 / BGM / 行 cue；
+    // 落点 BGM 由调用方按 presentation() 快照重设。
+    int skipToChoice(int max_steps) {
+        if (max_steps <= 0) {
+            return 0;
+        }
+        int steps = 0;
+        while (mStep.kind == StepResult::Kind::NeedAdvance && steps < max_steps) {
+            const StepResult step = SubmitAdvance(mSession);
+            if (step.kind == StepResult::Kind::Error) {
+                // 与 applyStep 的错误分支一致：保留 StepResult，不 Fatal、不抛异常
+                mStep = step;
+                mError = std::string("核心返回错误: ") +
+                         detail::StatusName(step.status) + " node=" + step.node_id;
+                return steps;
+            }
+            ++steps;
+            mStep = step;
+            mTimedRestoreSuppressed = false;
+            mContent = parseContent(mStep.content_raw);
+            accumulateSnapshot(mContent);
+            // 换掉跨过节点的 cue，并静默标记落点 cue：后续 reveal / advanceTime
+            // 不补播任何极速期间跳过的音效（A1 全静默）。
+            mCues.configure(collectCuesForLine(), mPlay, mPlayContext);
+            mCues.markAllTriggeredSilently();
+            mPage = 0;
+            mChoiceIndex = 0;
+            mPageSize = (mStep.kind == StepResult::Kind::NeedChoice)
+                            ? mLayout.choice_body_lines
+                            : mLayout.body_lines;
+            buildDisplay();
+            writeLineCursor(0);
+        }
+        return steps;
+    }
+
     void advanceTime(int delta_ms) {
         mCues.advanceTime(delta_ms);
     }
