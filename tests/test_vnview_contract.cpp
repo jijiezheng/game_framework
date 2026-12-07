@@ -682,3 +682,81 @@ TEST(vnview_menu_skip_branch_precedes_settings_fallthrough) {
     CHECK(skip < trailing_else);
     CHECK(trailing_else < settings);
 }
+
+TEST(main_declares_last_bgm_signature_before_game_loop) {
+    // 入场 syncBgmSnapshot 已按快照设过一次；上一帧签名必须在循环前以同一
+    // 快照初始化，否则首帧会误判变化并重触发。入场调用本身不能丢。
+    const std::string src = readSource("source/main.cpp");
+    const std::string::size_type entry =
+        src.find("syncBgmSnapshot(backend, view.stage().presentation(), resolve_ctx);");
+    const std::string::size_type decl = src.find("BgmSignature last_bgm_signature");
+    // 文件中别处也有 while(backend.running())：从入场同步之后找游戏循环。
+    const std::string::size_type loop =
+        src.find("while (backend.running())", entry);
+    CHECK(entry != std::string::npos);
+    CHECK(decl != std::string::npos);
+    CHECK(loop != std::string::npos);
+    CHECK(entry < decl);
+    CHECK(decl < loop);
+    if (decl != std::string::npos) {
+        const std::string init = src.substr(decl, 160);
+        CHECK(contains(init, "makeBgmSignature(view.stage().presentation())"));
+    }
+    int calls = 0;
+    std::string::size_type pos = src.find("syncBgmSnapshot(backend");
+    while (pos != std::string::npos) {
+        ++calls;
+        pos = src.find("syncBgmSnapshot(backend", pos + 1);
+    }
+    CHECK(calls >= 2);
+}
+
+TEST(main_resyncs_bgm_inside_loop_after_signature_change) {
+    // 极速静默推进只改快照不发逐节点 BGM 回调：循环内在 view.update 之后
+    // 比签名，变化时按最终快照重设一次并滚动上一帧签名。
+    const std::string src = readSource("source/main.cpp");
+    const std::string::size_type entry =
+        src.find("syncBgmSnapshot(backend, view.stage().presentation(), resolve_ctx);");
+    const std::string::size_type loop = src.find("while (backend.running())", entry);
+    const std::string::size_type tail = src.find("returned_to_title = true;", loop);
+    CHECK(loop != std::string::npos);
+    CHECK(tail != std::string::npos);
+    if (loop == std::string::npos || tail == std::string::npos) {
+        return;
+    }
+    const std::string body = src.substr(loop, tail - loop);
+    const std::string::size_type update = body.find("view.update(down, dt);");
+    const std::string::size_type guard =
+        body.find("if (current_bgm_signature != last_bgm_signature)");
+    const std::string::size_type sync =
+        body.find("syncBgmSnapshot(backend, view.stage().presentation(), resolve_ctx);");
+    const std::string::size_type keep =
+        body.find("last_bgm_signature = current_bgm_signature;");
+    CHECK(update != std::string::npos);
+    CHECK(guard != std::string::npos);
+    CHECK(sync != std::string::npos);
+    CHECK(keep != std::string::npos);
+    CHECK(update < guard);
+    CHECK(guard < sync);
+    CHECK(sync < keep);
+
+    // 签名构造与比较必须覆盖三个字段，缺一都会漏检极速后的 BGM 变化。
+    const std::string::size_type def = src.find("struct BgmSignature {");
+    const std::string::size_type run = src.find("bool runGame(", def);
+    CHECK(def != std::string::npos);
+    CHECK(run != std::string::npos);
+    if (def != std::string::npos && run != std::string::npos) {
+        const std::string maker = src.substr(def, run - def);
+        CHECK(contains(maker, "snapshot.bgm_active"));
+        CHECK(contains(maker, "snapshot.bgm_asset_id"));
+        CHECK(contains(maker, "snapshot.bgm_loop"));
+        const std::string::size_type neq = maker.find("bool operator!=(");
+        CHECK(neq != std::string::npos);
+        if (neq != std::string::npos) {
+            const std::string op = maker.substr(neq);
+            CHECK(contains(op, "active != other.active"));
+            CHECK(contains(op, "asset_id != other.asset_id"));
+            CHECK(contains(op, "loop != other.loop"));
+        }
+    }
+}

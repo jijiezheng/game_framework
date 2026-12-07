@@ -325,6 +325,27 @@ void syncBgmSnapshot(platform::PlatformBackend &backend,
     }
 }
 
+// 极速静默推进只改 Stage 快照、不发逐节点 BGM 回调；用三字段签名在帧内比对
+// 本帧与上一帧，变化时按最终快照重设一次 BGM（中间声明不逐节点触发）。
+struct BgmSignature {
+    bool active;
+    std::string asset_id;
+    bool loop;
+
+    bool operator!=(const BgmSignature &other) const {
+        return active != other.active || asset_id != other.asset_id ||
+               loop != other.loop;
+    }
+};
+
+BgmSignature makeBgmSignature(const presentation::StagePresentation &snapshot) {
+    BgmSignature sig;
+    sig.active = snapshot.bgm_active;
+    sig.asset_id = snapshot.bgm_asset_id;
+    sig.loop = snapshot.bgm_loop;
+    return sig;
+}
+
 // 返回 true 表示游戏会话正常结束（含 load / quit 系统动作），去向由调用方按 system_action 决定；
 // 只有无系统动作时才回到标题；false 表示失败，fatal_message 由 main 画 Fatal
 bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
@@ -463,6 +484,10 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
         view.setPlatformBindings(resolvePlatformBindings(
             view.stage().content(), game_backend, backend, warning));
 
+        // 入场 syncBgmSnapshot 已按这一快照设过 BGM；签名以同一快照起步，
+        // 首帧不会误判变化而重复重设。
+        BgmSignature last_bgm_signature =
+            makeBgmSignature(view.stage().presentation());
         unsigned last_ticks = backend.nowMs();
         while (backend.running()) {
             const platform::InputMask down = backend.pollInput(); // 每帧只采一次
@@ -479,6 +504,13 @@ bool runGame(platform::PlatformBackend &backend, void *renderer, void *font,
             }
 
             view.update(down, dt);
+            // 极速落点等静默快照变更：按最终快照重设一次，中间声明不逐节点触发。
+            const BgmSignature current_bgm_signature =
+                makeBgmSignature(view.stage().presentation());
+            if (current_bgm_signature != last_bgm_signature) {
+                syncBgmSnapshot(backend, view.stage().presentation(), resolve_ctx);
+                last_bgm_signature = current_bgm_signature;
+            }
             // 系统动作不回 core。save:N 在当前会话内落盘后继续；load:N / quit 退出循环
             // 交宿主分派（load:N 需按槽重启会话，quit 结束应用）。
             if (!system_action.empty()) {
