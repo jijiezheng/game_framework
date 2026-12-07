@@ -16,8 +16,11 @@ TEST(web_key_direction_group) {
     CHECK(platform::InputMaskFromWebKey("ArrowUp") == platform::kInputUp);
     CHECK(platform::InputMaskFromWebKey("KeyW") == platform::kInputUp);
     CHECK(platform::InputMaskFromWebKey("ArrowDown") == platform::kInputDown);
+    CHECK(platform::InputMaskFromWebKey("KeyS") == platform::kInputDown);
     CHECK(platform::InputMaskFromWebKey("ArrowLeft") == platform::kInputLeft);
+    CHECK(platform::InputMaskFromWebKey("KeyA") == platform::kInputLeft);
     CHECK(platform::InputMaskFromWebKey("ArrowRight") == platform::kInputRight);
+    CHECK(platform::InputMaskFromWebKey("KeyD") == platform::kInputRight);
 }
 TEST(web_key_menu_and_plus) {
     CHECK(platform::InputMaskFromWebKey("KeyX") == platform::kInputMenu);
