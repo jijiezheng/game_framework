@@ -492,7 +492,7 @@ JSON 文件用 **UTF-8 无 BOM**。带 BOM 会让 `json::parse` 在部分实现�
 
 ### 4.7 游戏内系统菜单 `manifest.system_menu`（本轮新增）
 
-游戏途中按 **X** 打开 / 关闭框架覆盖式系统菜单，内含存档、读档、自动推进与设置。菜单由框架绘制、不推进剧本会话；包侧只能在 `manifest.json` 根声明**菜单标题和条目文案 / 顺序**，不能塞游戏内容。它是**包级配置**，不属于 `content`，`format_version` 保持 `1`，不 Fatal。
+游戏途中按 **X** 打开 / 关闭框架覆盖式系统菜单，内含存档、读档、自动推进、设置与极速。菜单由框架绘制、不推进剧本会话（选择「极速」时才推进，见下）；包侧只能在 `manifest.json` 根声明**菜单标题和条目文案 / 顺序**，不能塞游戏内容。它是**包级配置**，不属于 `content`，`format_version` 保持 `1`，不 Fatal。
 
 ```json
 {
@@ -502,13 +502,14 @@ JSON 文件用 **UTF-8 无 BOM**。带 BOM 会让 `json::parse` 在部分实现�
       { "label": "存档", "action": "menu:save" },
       { "label": "读档", "action": "menu:load" },
       { "label": "自动推进", "action": "menu:auto" },
-      { "label": "设置", "action": "menu:settings" }
+      { "label": "设置", "action": "menu:settings" },
+      { "label": "极速", "action": "menu:skip" }
     ]
   }
 }
 ```
 
-不声明 `system_menu` 时使用上述**默认四项**（标题 `"系统菜单"`）。`title` 可省略；`items[].label` 可省略 / 留空（回退为 action 的默认文案）。`items[].action` 必填，且**只能是框架白名单**：`menu:save` / `menu:load` / `menu:auto` / `menu:settings`；其他值（例如剧本节点、鉴赏页等游戏内容动作）会被**静默跳过**，不会报错也不会进入菜单。`system_menu` 或 `items` 非对象 / 非数组、或过滤后一条有效项都不剩时，整体回默认四项。
+不声明 `system_menu` 时使用上述**默认五项**（标题 `"系统菜单"`，含极速）。`title` 可省略；`items[].label` 可省略 / 留空（回退为 action 的默认文案）。`items[].action` 必填，且**只能是框架白名单**：`menu:save` / `menu:load` / `menu:auto` / `menu:settings` / `menu:skip`；其他值（例如剧本节点、鉴赏页等游戏内容动作）会被**静默跳过**，不会报错也不会进入菜单。`system_menu` 或 `items` 非对象 / 非数组、或过滤后一条有效项都不剩时，整体回默认五项。
 
 按键与交互：
 
@@ -516,9 +517,10 @@ JSON 文件用 **UTF-8 无 BOM**。带 BOM 会让 `json::parse` 在部分实现�
 - **存档 / 读档**：各列出 **3 个槽位**（0/1/2），显示每个槽位「空 / 已保存」；选中即存档或读档并关闭菜单。存档保存的是**当前游戏现场而非菜单节点**，读档沿用既有恢复路径（回标题 / 重开会话）。
 - **设置**：就在菜单里调整文字速度、BGM 音量、SE 音量、自动推进四项，**实时生效并即时写入设置后端**，重启游戏后仍保留；按 B 返回主菜单。
 - **自动推进**：选择该条目就地翻转开关（即时生效、同时持久化），不需要进设置页。
+- **极速**：按 X → 选「极速」→ 自动逐节点推进到下一个 `NeedChoice`（无选择支则推进到 `Ended`），落点后立即停，不会自动翻页；单次最多 64 节点，到上限停在当前节点且不报错。中间节点**静默**：不触发逐节点 SE / 语音 / 行 cue / BGM 切换，只累计核心历史（与手动推进一致）；落点文本全显，BGM 按最终 presentation 快照重设一次。包侧不需要为极速写任何剧本或 `content` 字段。
 - **菜单打开期间冻结自动翻页**：`ReadingPace` 计时清零并冻结，timed 节点也不推进；关闭菜单时才恢复，避免刚关菜单就立刻翻页。菜单期间屏蔽游戏推进 / 跳过 / 选项输入。
 
-与游戏内容无关：白名单只有上述四个框架系统能力，包侧**不得**借 `system_menu` 声明剧情、鉴赏、制作人员等游戏内容；那些仍由包内剧本与 `content` 自行实现。真机验收按 `docs/switch-verification-checklist.md` §7c，契约详见 `docs/framework-game-contract.md` §2.4。
+与游戏内容无关：白名单只有上述五个框架系统能力，包侧**不得**借 `system_menu` 声明剧情、鉴赏、制作人员等游戏内容；那些仍由包内剧本与 `content` 自行实现。真机验收按 `docs/switch-verification-checklist.md` §7c，契约详见 `docs/framework-game-contract.md` §2.4。
 
 ---
 
